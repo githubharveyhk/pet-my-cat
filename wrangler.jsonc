@@ -7,6 +7,12 @@
     "directory": "./public",
     "binding": "ASSETS"
   },
+  "kv_namespaces": [
+    {
+      "binding": "ASSETS_KV",
+      "id": "1f84d558375248a9aaf1cc4ecdd20991"
+    }
+  ],
   "routes": [
     {
       "pattern": "pet-my-cat.raimondi.hk",
