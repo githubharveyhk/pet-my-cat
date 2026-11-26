@@ -22,11 +22,11 @@
       cy: 0.52,
       baseHeight: 0.49,
       hasTail: true,
-      // Tail socket in normalized body image coordinates (0..1)
-      tailSocket: { u: 0.198, v: 0.165 },
-      tailRestAngle: Math.PI + 0.04,
+      // Tail socket tucked cleanly inside rump fur for seamless blend
+      tailSocket: { u: 0.222, v: 0.168 },
+      tailRestAngle: Math.PI + 0.03,
       tailCurve: -0.17, // curls softly downward at tip
-      tailLengthRatio: 0.34, // relative to body width
+      tailLengthRatio: 0.36, // relative to body width
       tailWidthRatio: 0.115,
       // Anatomical regions in normalized body coordinates
       head: { u: 0.89, v: 0.28, rx: 0.13, ry: 0.25 },
@@ -50,10 +50,10 @@
       cy: 0.49,
       baseHeight: 0.78,
       hasTail: true,
-      tailSocket: { u: 0.132, v: 0.585 },
+      tailSocket: { u: 0.148, v: 0.562 },
       tailRestAngle: Math.PI * 0.58,
       tailCurve: -0.13,
-      tailLengthRatio: 0.44,
+      tailLengthRatio: 0.46,
       tailWidthRatio: 0.125,
       head: { u: 0.72, v: 0.16, rx: 0.16, ry: 0.16 },
       ears: [
@@ -678,7 +678,8 @@
 
     loadSavedPrefs() {
       try {
-        const savedPose = localStorage.getItem('pet-my-cat-pose');
+        const requestedPose = new URLSearchParams(location.search).get('pose');
+        const savedPose = requestedPose || localStorage.getItem('pet-my-cat-pose');
         if (savedPose && POSES[savedPose]) {
           this.poseKey = savedPose;
           this.poseButtons.forEach((btn) => {
