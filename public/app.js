@@ -1,0 +1,1496 @@
+(() => {
+  'use strict';
+
+  const STAGE_W = 1517;
+  const STAGE_H = 935;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (a, b, x) => {
+    const t = clamp((x - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  const damp = (cur, target, rate, dt) => cur + (target - cur) * (1 - Math.exp(-rate * dt));
+
+  // Pose configurations calibrated to the user's real cat photos
+  const POSES = {
+    stretch: {
+      label: '趴睡伸懶腰',
+      bodySrc: '/assets/cat1-body.png',
+      tailSrc: '/assets/cat1-tail.png',
+      // Normalized stage rect (0..1 of 1517x935)
+      cx: 0.56,
+      cy: 0.52,
+      baseHeight: 0.49,
+      hasTail: true,
+      // Tail socket in normalized body image coordinates (0..1)
+      tailSocket: { u: 0.198, v: 0.165 },
+      tailRestAngle: Math.PI + 0.04,
+      tailCurve: -0.17, // curls softly downward at tip
+      tailLengthRatio: 0.34, // relative to body width
+      tailWidthRatio: 0.115,
+      // Anatomical regions in normalized body coordinates
+      head: { u: 0.89, v: 0.28, rx: 0.13, ry: 0.25 },
+      ears: [
+        { u: 0.94, v: 0.09, rx: 0.06, ry: 0.12 },
+        { u: 0.89, v: 0.28, rx: 0.05, ry: 0.10 }
+      ],
+      torso: { u: 0.50, v: 0.44, rx: 0.32, ry: 0.32 },
+      belly: null,
+      shadowOffsetY: 0.045,
+      shadowScaleX: 0.84,
+      shadowScaleY: 0.60,
+      breathAxis: 'y',
+      handScale: 0.56
+    },
+    side: {
+      label: '側躺放空',
+      bodySrc: '/assets/cat2-body.png',
+      tailSrc: '/assets/cat2-tail.png',
+      cx: 0.52,
+      cy: 0.49,
+      baseHeight: 0.78,
+      hasTail: true,
+      tailSocket: { u: 0.132, v: 0.585 },
+      tailRestAngle: Math.PI * 0.58,
+      tailCurve: -0.13,
+      tailLengthRatio: 0.44,
+      tailWidthRatio: 0.125,
+      head: { u: 0.72, v: 0.16, rx: 0.16, ry: 0.16 },
+      ears: [
+        { u: 0.71, v: 0.06, rx: 0.07, ry: 0.09 }
+      ],
+      torso: { u: 0.42, v: 0.44, rx: 0.26, ry: 0.24 },
+      belly: { u: 0.45, v: 0.58, rx: 0.16, ry: 0.13 },
+      paws: [
+        { u: 0.90, v: 0.56, rx: 0.14, ry: 0.12 },
+        { u: 0.75, v: 0.62, rx: 0.10, ry: 0.12 }
+      ],
+      shadowOffsetY: 0.05,
+      shadowScaleX: 0.78,
+      shadowScaleY: 0.68,
+      breathAxis: 'xy',
+      handScale: 0.58
+    },
+    portrait: {
+      label: '近距摸頭',
+      bodySrc: '/assets/cat3-portrait.png',
+      tailSrc: null,
+      cx: 0.50,
+      cy: 0.55,
+      baseHeight: 0.92,
+      hasTail: false,
+      head: { u: 0.40, v: 0.28, rx: 0.36, ry: 0.22 },
+      ears: [
+        { u: 0.10, v: 0.10, rx: 0.14, ry: 0.12 },
+        { u: 0.70, v: 0.09, rx: 0.16, ry: 0.13 }
+      ],
+      chin: { u: 0.38, v: 0.48, rx: 0.24, ry: 0.10 },
+      torso: { u: 0.48, v: 0.72, rx: 0.40, ry: 0.26 },
+      eyes: [
+        { u: 0.162, v: 0.296, rx: 0.076, ry: 0.032, tilt: 0.16 },
+        { u: 0.464, v: 0.278, rx: 0.088, ry: 0.038, tilt: -0.14 }
+      ],
+      shadowOffsetY: 0.04,
+      shadowScaleX: 0.68,
+      shadowScaleY: 0.76,
+      breathAxis: 'y',
+      handScale: 0.72
+    }
+  };
+
+  // --- Synthesized Feline Purr Engine (Pure Web Audio API) ---
+  class PurrAudio {
+    constructor() {
+      this.ctx = null;
+      this.enabled = false;
+      this.master = null;
+      this.filter = null;
+      this.targetLevel = 0;
+      this.level = 0;
+      this.lastChirp = 0;
+    }
+
+    init() {
+      if (this.ctx) return;
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      this.ctx = ctx;
+
+      // Create seamless 9-second natural feline purring buffer
+      const rate = 24000;
+      const len = rate * 9;
+      const buf = ctx.createBuffer(1, len, rate);
+      const data = buf.getChannelData(0);
+
+      let phase = 0;
+      let pink = 0;
+      let lp = 0;
+      const tau = Math.PI * 2;
+      for (let i = 0; i < len; i++) {
+        const t = i / rate;
+        // Breathing rhythm (~3s cycle: gentle inhale + longer warm exhale)
+        const breath = Math.sin(t * tau / 3.0);
+        const breath2 = Math.sin(t * tau / 3.0 + 0.35 * Math.sin(t * tau / 9.0));
+        const freq = 24.4 + 1.15 * breath + 0.45 * Math.sin(t * tau / 1.5);
+        phase += tau * freq / rate;
+
+        const s1 = Math.sin(phase);
+        const s2 = Math.sin(2 * phase + 0.22);
+        const s3 = Math.sin(3 * phase + 0.45);
+        const s4 = Math.sin(4 * phase + 0.7);
+        const pulse = Math.pow(0.5 + 0.5 * s1, 2.2);
+
+        // Soft velvet throat rattle
+        const white = Math.random() * 2 - 1;
+        pink = 0.88 * pink + 0.12 * white;
+        lp = 0.92 * lp + 0.08 * pink;
+
+        const voice = (0.42 * s1 + 0.24 * s2 + 0.11 * s3 + 0.045 * s4) * (0.55 + 0.45 * pulse);
+        const throat = lp * (0.28 + 0.72 * pulse) * 0.55;
+        const env = 0.36 + 0.38 * Math.abs(breath) + 0.22 * Math.max(0, breath2);
+
+        // Smooth loop fade at edges
+        const edge = Math.min(1, i / 1200, (len - 1 - i) / 1200);
+        data[i] = (voice + throat) * env * edge * 0.52;
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 340;
+      lowpass.Q.value = 0.8;
+
+      const warmth = ctx.createBiquadFilter();
+      warmth.type = 'peaking';
+      warmth.frequency.value = 78;
+      warmth.gain.value = 5.5;
+      warmth.Q.value = 1.2;
+
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001;
+
+      src.connect(warmth);
+      warmth.connect(lowpass);
+      lowpass.connect(gain);
+      gain.connect(ctx.destination);
+      src.start();
+
+      this.filter = lowpass;
+      this.master = gain;
+    }
+
+    setEnabled(on) {
+      this.enabled = on;
+      if (on) {
+        this.init();
+        if (this.ctx && this.ctx.state === 'suspended') {
+          this.ctx.resume().catch(() => {});
+        }
+      } else if (this.master && this.ctx) {
+        this.master.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.12);
+      }
+    }
+
+    update(dt, comfort, petting) {
+      if (!this.enabled || !this.ctx || !this.master) return;
+      if (this.ctx.state === 'suspended') return;
+      const target = clamp(comfort * 0.55 + (petting ? 0.28 : 0), 0, 0.85);
+      this.level = damp(this.level, target, petting ? 3.2 : 0.9, dt);
+      const vol = this.level > 0.02 ? 0.03 + this.level * 0.42 : 0.0001;
+      const now = this.ctx.currentTime;
+      this.master.gain.setTargetAtTime(vol, now, 0.08);
+      this.filter.frequency.setTargetAtTime(280 + this.level * 220, now, 0.12);
+    }
+
+    chirp() {
+      if (!this.enabled || !this.ctx || this.ctx.state !== 'running') return;
+      const now = this.ctx.currentTime;
+      if (now - this.lastChirp < 4.5) return;
+      this.lastChirp = now;
+
+      // Ultra-soft affectionate feline "mrrp" trill
+      const osc = this.ctx.createOscillator();
+      const lfo = this.ctx.createOscillator();
+      const lfoGain = this.ctx.createGain();
+      const env = this.ctx.createGain();
+      const filt = this.ctx.createBiquadFilter();
+
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(560, now + 0.16);
+      osc.frequency.exponentialRampToValueAtTime(490, now + 0.28);
+
+      lfo.frequency.value = 28;
+      lfoGain.gain.value = 24;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+
+      filt.type = 'lowpass';
+      filt.frequency.value = 850;
+
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(0.048, now + 0.06);
+      env.gain.exponentialRampToValueAtTime(0.0001, now + 0.30);
+
+      osc.connect(filt);
+      filt.connect(env);
+      env.connect(this.ctx.destination);
+
+      osc.start(now);
+      lfo.start(now);
+      osc.stop(now + 0.32);
+      lfo.stop(now + 0.32);
+    }
+  }
+
+  // --- Articulated Physics Tail ---
+  class CatTail {
+    constructor() {
+      this.count = 12;
+      this.nodes = [];
+      for (let i = 0; i < this.count; i++) {
+        this.nodes.push({ x: 0, y: 0, angle: 0, restAngle: 0, vel: 0 });
+      }
+      this.swishTime = Math.random() * 10;
+      this.strokeActive = false;
+      this.strokeProgress = 0; // 0..1 along tail
+      this.strokeTargetAngle = Math.PI;
+      this.stretchAmount = 0;
+      this.releaseInertia = 0;
+      this.baseLen = 200;
+      this.baseWidth = 60;
+      this.rootX = 0;
+      this.rootY = 0;
+      this.restAngle = Math.PI;
+      this.curve = -0.16;
+    }
+
+    configure(rootX, rootY, length, width, restAngle, curve) {
+      this.rootX = rootX;
+      this.rootY = rootY;
+      this.baseLen = length;
+      this.baseWidth = width;
+      this.restAngle = restAngle;
+      this.curve = curve;
+    }
+
+    reset() {
+      this.strokeActive = false;
+      this.strokeProgress = 0;
+      this.stretchAmount = 0;
+      this.releaseInertia = 0;
+      for (let i = 0; i < this.count; i++) {
+        const t = i / (this.count - 1);
+        const a = this.restAngle + this.curve * Math.pow(t, 1.5) * 4.2;
+        this.nodes[i].angle = a;
+        this.nodes[i].restAngle = a;
+        this.nodes[i].vel = 0;
+      }
+      this.rebuildPositions();
+    }
+
+    hitTest(px, py) {
+      let bestDist = Infinity;
+      let bestT = 0;
+      for (let i = 0; i < this.count; i++) {
+        const n = this.nodes[i];
+        const d = Math.hypot(px - n.x, py - n.y);
+        if (d < bestDist) {
+          bestDist = d;
+          bestT = i / (this.count - 1);
+        }
+      }
+      return { dist: bestDist, t: bestT, hit: bestDist < this.baseWidth * 1.15 };
+    }
+
+    pointAt(t) {
+      const idx = clamp(t, 0, 1) * (this.count - 1);
+      const i0 = Math.floor(idx);
+      const i1 = Math.min(this.count - 1, i0 + 1);
+      const f = idx - i0;
+      return {
+        x: lerp(this.nodes[i0].x, this.nodes[i1].x, f),
+        y: lerp(this.nodes[i0].y, this.nodes[i1].y, f),
+        angle: lerp(this.nodes[i0].angle, this.nodes[i1].angle, f)
+      };
+    }
+
+    update(dt, comfort, pointer, down) {
+      this.swishTime += dt * (1.15 - 0.35 * comfort);
+      const segLen = (this.baseLen * (1 + 0.14 * this.stretchAmount)) / (this.count - 1);
+
+      if (this.strokeActive && down && pointer) {
+        const dx = pointer.x - this.rootX;
+        const dy = pointer.y - this.rootY;
+        const dist = Math.hypot(dx, dy);
+        let rawAngle = Math.atan2(dy, dx);
+        // Limit angle deviation around restAngle so the tail never bends unnaturally into the body
+        let diff = rawAngle - this.restAngle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        diff = clamp(diff, -0.95, 0.95);
+        this.strokeTargetAngle = damp(this.strokeTargetAngle, this.restAngle + diff, 11, dt);
+        this.strokeProgress = clamp(dist / (this.baseLen * 1.05), 0.05, 1.0);
+        this.stretchAmount = damp(this.stretchAmount, clamp(this.strokeProgress * 1.05, 0, 1), 8, dt);
+      } else {
+        this.strokeActive = false;
+        this.stretchAmount = damp(this.stretchAmount, 0, 3.2, dt);
+      }
+
+      // Compute organic resting + swishing angles
+      const swishAmp = (0.14 + 0.06 * Math.sin(this.swishTime * 0.43)) * (1 - 0.5 * this.stretchAmount);
+      for (let i = 0; i < this.count; i++) {
+        const t = i / (this.count - 1);
+        const wave = Math.sin(this.swishTime * 1.65 - t * 2.5) * swishAmp * Math.pow(t, 1.15)
+          + Math.sin(this.swishTime * 0.72 - t * 1.4) * 0.06 * t;
+        const naturalCurl = this.curve * Math.pow(t, 1.65) * 4.4 * (1 - 0.82 * this.stretchAmount);
+        let targetAngle = this.restAngle + naturalCurl + wave;
+
+        if (this.stretchAmount > 0.01) {
+          const blend = smoothstep(0.02, 0.35, t) * this.stretchAmount;
+          // Blend toward the pulled stroke angle
+          let delta = this.strokeTargetAngle - targetAngle;
+          while (delta > Math.PI) delta -= Math.PI * 2;
+          while (delta < -Math.PI) delta += Math.PI * 2;
+          targetAngle += delta * blend;
+        }
+
+        const n = this.nodes[i];
+        const stiffness = 24 - 10 * t;
+        const damping = 7.2;
+        let diff = targetAngle - n.angle;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        n.vel += diff * stiffness * dt;
+        n.vel *= Math.exp(-damping * dt);
+        n.angle += n.vel * dt;
+      }
+
+      this.rebuildPositions(segLen);
+    }
+
+    rebuildPositions(segLen) {
+      const len = segLen || (this.baseLen / (this.count - 1));
+      this.nodes[0].x = this.rootX;
+      this.nodes[0].y = this.rootY;
+      for (let i = 1; i < this.count; i++) {
+        const prev = this.nodes[i - 1];
+        const a = (prev.angle + this.nodes[i].angle) * 0.5;
+        this.nodes[i].x = prev.x + Math.cos(a) * len;
+        this.nodes[i].y = prev.y + Math.sin(a) * len;
+      }
+    }
+
+    drawShadow(ctx) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < this.count; i++) {
+        const n = this.nodes[i];
+        const sx = n.x + 8;
+        const sy = n.y + 16;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      }
+      ctx.strokeStyle = 'rgba(42, 28, 16, 0.20)';
+      ctx.lineWidth = this.baseWidth * 0.62;
+      ctx.filter = 'blur(9px)';
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    draw(ctx, tailImg) {
+      if (!tailImg) return;
+      const tw = tailImg.width;
+      const th = tailImg.height;
+      const halfW = this.baseWidth * 0.56;
+
+      // Render curved tail as textured triangle pairs along the articulated spline
+      for (let i = 0; i < this.count - 1; i++) {
+        const n0 = this.nodes[i];
+        const n1 = this.nodes[i + 1];
+        const t0 = i / (this.count - 1);
+        const t1 = (i + 1) / (this.count - 1);
+
+        const a0 = i === 0 ? n0.angle : Math.atan2(n1.y - this.nodes[i - 1].y, n1.x - this.nodes[i - 1].x);
+        const a1 = i === this.count - 2 ? n1.angle : Math.atan2(this.nodes[i + 2].y - n0.y, this.nodes[i + 2].x - n0.x);
+
+        const nx0 = -Math.sin(a0), ny0 = Math.cos(a0);
+        const nx1 = -Math.sin(a1), ny1 = Math.cos(a1);
+
+        // Slight width taper at root overlap
+        const w0 = halfW * (1 + 0.08 * (1 - t0));
+        const w1 = halfW * (1 + 0.08 * (1 - t1));
+
+        const p00 = { x: n0.x - nx0 * w0, y: n0.y - ny0 * w0, u: t0 * tw, v: 0 };
+        const p01 = { x: n0.x + nx0 * w0, y: n0.y + ny0 * w0, u: t0 * tw, v: th };
+        const p10 = { x: n1.x - nx1 * w1, y: n1.y - ny1 * w1, u: t1 * tw, v: 0 };
+        const p11 = { x: n1.x + nx1 * w1, y: n1.y + ny1 * w1, u: t1 * tw, v: th };
+
+        drawTexturedTriangle(ctx, tailImg, p00, p10, p11);
+        drawTexturedTriangle(ctx, tailImg, p00, p11, p01);
+      }
+    }
+  }
+
+  // Fast affine-mapped textured triangle with tiny 0.55px expansion to avoid seam cracks
+  function drawTexturedTriangle(ctx, img, p0, p1, p2) {
+    const cx = (p0.x + p1.x + p2.x) / 3;
+    const cy = (p0.y + p1.y + p2.y) / 3;
+    const expand = (p) => {
+      const dx = p.x - cx, dy = p.y - cy;
+      const d = Math.hypot(dx, dy) || 1;
+      const s = 0.55 / d;
+      return { x: p.x + dx * s, y: p.y + dy * s };
+    };
+    const e0 = expand(p0), e1 = expand(p1), e2 = expand(p2);
+
+    const du1 = p1.u - p0.u, dv1 = p1.v - p0.v;
+    const du2 = p2.u - p0.u, dv2 = p2.v - p0.v;
+    const det = du1 * dv2 - du2 * dv1;
+    if (Math.abs(det) < 1e-4) return;
+    const inv = 1 / det;
+
+    const dx1 = p1.x - p0.x, dy1 = p1.y - p0.y;
+    const dx2 = p2.x - p0.x, dy2 = p2.y - p0.y;
+
+    const a = (dx1 * dv2 - dx2 * dv1) * inv;
+    const b = (dy1 * dv2 - dy2 * dv1) * inv;
+    const c = (dx2 * du1 - dx1 * du2) * inv;
+    const d = (dy2 * du1 - dy1 * du2) * inv;
+    const e = p0.x - a * p0.u - c * p0.v;
+    const f = p0.y - b * p0.u - d * p0.v;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(e0.x, e0.y);
+    ctx.lineTo(e1.x, e1.y);
+    ctx.lineTo(e2.x, e2.y);
+    ctx.closePath();
+    ctx.clip();
+    ctx.transform(a, b, c, d, e, f);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  // --- Main Interactive Simulator ---
+  class PetMyCatApp {
+    constructor() {
+      this.stage = document.getElementById('stage');
+      this.canvas = document.getElementById('scene');
+      this.ctx = this.canvas.getContext('2d');
+      this.hintEl = document.getElementById('hint');
+      this.purrBadge = document.getElementById('purr-badge');
+      this.purrLabel = document.getElementById('purr-label');
+      this.notice = document.getElementById('notice');
+
+      this.viewer = document.getElementById('viewer');
+      this.themeBtn = document.getElementById('theme');
+      this.soundBtn = document.getElementById('sound');
+      this.expandBtn = document.getElementById('expand');
+      this.propToggle = document.getElementById('proportions-toggle');
+      this.propPanel = document.getElementById('proportions-panel');
+      this.sizeInput = document.getElementById('cat-size');
+      this.widthInput = document.getElementById('cat-width');
+      this.poseButtons = [...document.querySelectorAll('.choices button[data-pose]')];
+
+      this.assets = {};
+      this.poseKey = 'stretch';
+      this.tail = new CatTail();
+      this.audio = new PurrAudio();
+
+      // Proportions (0..10, default 5)
+      this.sizeStops = [0.76, 0.81, 0.86, 0.91, 0.95, 1.0, 1.03, 1.06, 1.09, 1.12, 1.15];
+      this.widthStops = [0.84, 0.87, 0.90, 0.94, 0.97, 1.0, 1.05, 1.11, 1.17, 1.23, 1.30];
+      this.catScale = 1.0;
+      this.catChonk = 1.0;
+
+      // Simulation state
+      this.time = 0;
+      this.comfort = 0; // 0..1 contentment
+      this.squint = 0; // 0..1 happy slow-blink / eye closure
+      this.blinkTimer = 2.8;
+      this.blinkPhase = 0;
+      this.earTwitch = 0;
+      this.headLeanX = 0;
+      this.headLeanY = 0;
+      this.pawTwitch = 0;
+      this.hasInteracted = false;
+
+      // Mesh grid resolution
+      this.cols = 22;
+      this.rows = 14;
+      this.meshVerts = [];
+      for (let i = 0; i < (this.cols + 1) * (this.rows + 1); i++) {
+        this.meshVerts.push({ x: 0, y: 0, u: 0, v: 0 });
+      }
+
+      // Pointer & Hand state (in virtual 1517x935 stage space)
+      this.pointerOver = false;
+      this.pointerDown = false;
+      this.pointerType = 'mouse';
+      this.pointer = { x: STAGE_W * 0.56, y: STAGE_H * 0.48 };
+      this.hand = {
+        x: STAGE_W * 1.15,
+        y: STAGE_H * 1.15,
+        vx: 0,
+        vy: 0,
+        presence: 0, // 0 = off-stage, 1 = visible
+        press: 0,    // 0 = hovering, 1 = pressing into fur
+        angle: 0,
+        dragX: 0,
+        dragY: 0,
+        contactU: 0.5,
+        contactV: 0.5,
+        onCat: false
+      };
+
+      // Keyboard auto-stroke
+      this.autoStroke = null; // { mode: 'back'|'tail', t: 0 }
+
+      // Subtle fur-nap sheen ribbons & floating soft bliss particles
+      this.furTrails = [];
+      this.particles = [];
+      this.particleCooldown = 0;
+
+      // View layout
+      this.view = { w: STAGE_W, h: STAGE_H, dpr: 1, scale: 1 };
+      this.bodyRect = { x: 0, y: 0, w: 1, h: 1 };
+
+      // Offscreen moonlight radial mask
+      this.moonCanvas = this.createMoonlightField();
+
+      this.bindUI();
+      this.loadSavedPrefs();
+      this.boot();
+    }
+
+    createMoonlightField() {
+      const c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 316;
+      const g = c.getContext('2d');
+      g.fillStyle = '#334866';
+      g.fillRect(0, 0, c.width, c.height);
+
+      // Soft silver-blue window moonbeams from upper-left/right
+      const rad = g.createRadialGradient(c.width * 0.68, c.height * 0.24, 15, c.width * 0.55, c.height * 0.48, c.width * 0.72);
+      rad.addColorStop(0, '#9cbbe0');
+      rad.addColorStop(0.45, '#597499');
+      rad.addColorStop(1, '#26364d');
+      g.fillStyle = rad;
+      g.fillRect(0, 0, c.width, c.height);
+      return c;
+    }
+
+    loadImage(src) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.decoding = 'async';
+        img.onload = () => resolve(img);
+        img.onerror = reject;
+        img.src = src;
+      });
+    }
+
+    async boot() {
+      try {
+        const sources = {
+          room: '/assets/room-rug.jpg',
+          hand: '/assets/hand-open.png',
+          stretchBody: '/assets/cat1-body.png',
+          stretchTail: '/assets/cat1-tail.png',
+          sideBody: '/assets/cat2-body.png',
+          sideTail: '/assets/cat2-tail.png',
+          portraitBody: '/assets/cat3-portrait.png'
+        };
+        const entries = await Promise.all(
+          Object.entries(sources).map(async ([k, src]) => [k, await this.loadImage(src)])
+        );
+        for (const [k, img] of entries) this.assets[k] = img;
+
+        this.resize();
+        this.applyPoseLayout(true);
+        this.stage.dataset.ready = 'true';
+        this.lastTime = performance.now();
+        requestAnimationFrame((now) => this.loop(now));
+      } catch (err) {
+        console.error('Failed to load assets:', err);
+        this.hintEl.textContent = '圖片載入失敗，請重新整理頁面。';
+      }
+    }
+
+    getPoseAssets() {
+      if (this.poseKey === 'stretch') {
+        return { body: this.assets.stretchBody, tail: this.assets.stretchTail };
+      }
+      if (this.poseKey === 'side') {
+        return { body: this.assets.sideBody, tail: this.assets.sideTail };
+      }
+      return { body: this.assets.portraitBody, tail: null };
+    }
+
+    applyPoseLayout(resetTail = false) {
+      const cfg = POSES[this.poseKey];
+      const { body } = this.getPoseAssets();
+      if (!body) return;
+
+      const aspect = body.width / body.height;
+      const h = STAGE_H * cfg.baseHeight * this.catScale;
+      const w = h * aspect;
+      const x = STAGE_W * cfg.cx - w * 0.5;
+      const y = STAGE_H * cfg.cy - h * 0.5;
+      this.bodyRect = { x, y, w, h };
+
+      if (cfg.hasTail && cfg.tailSocket) {
+        const rx = x + cfg.tailSocket.u * w;
+        const ry = y + cfg.tailSocket.v * h;
+        this.tail.configure(
+          rx,
+          ry,
+          w * cfg.tailLengthRatio,
+          w * cfg.tailWidthRatio,
+          cfg.tailRestAngle,
+          cfg.tailCurve
+        );
+        if (resetTail) this.tail.reset();
+      }
+    }
+
+    selectPose(key) {
+      if (!POSES[key] || key === this.poseKey) return;
+      this.poseKey = key;
+      this.furTrails = [];
+      this.tail.strokeActive = false;
+      this.poseButtons.forEach((btn) => {
+        btn.setAttribute('aria-pressed', String(btn.dataset.pose === key));
+      });
+      this.applyPoseLayout(true);
+      this.notice.textContent = `已切換為：${POSES[key].label}`;
+      this.audio.chirp();
+      try { localStorage.setItem('pet-my-cat-pose', key); } catch {}
+    }
+
+    loadSavedPrefs() {
+      try {
+        const savedPose = localStorage.getItem('pet-my-cat-pose');
+        if (savedPose && POSES[savedPose]) {
+          this.poseKey = savedPose;
+          this.poseButtons.forEach((btn) => {
+            btn.setAttribute('aria-pressed', String(btn.dataset.pose === savedPose));
+          });
+        }
+        const savedProp = JSON.parse(localStorage.getItem('pet-my-cat-prop') || 'null');
+        if (savedProp) {
+          if (Number.isInteger(savedProp.size)) {
+            this.sizeInput.value = String(clamp(savedProp.size, 0, 10));
+          }
+          if (Number.isInteger(savedProp.width)) {
+            this.widthInput.value = String(clamp(savedProp.width, 0, 10));
+          }
+        }
+      } catch {}
+      this.syncProportions();
+      this.syncThemeButton();
+    }
+
+    syncProportions() {
+      const si = clamp(parseInt(this.sizeInput.value, 10) || 5, 0, 10);
+      const wi = clamp(parseInt(this.widthInput.value, 10) || 5, 0, 10);
+      this.catScale = this.sizeStops[si];
+      this.catChonk = this.widthStops[wi];
+      this.applyPoseLayout(false);
+    }
+
+    syncThemeButton() {
+      const dark = document.documentElement.dataset.theme === 'dark';
+      this.themeBtn.setAttribute('aria-checked', String(dark));
+      document.querySelector('meta[name="theme-color"]').content = dark ? '#101722' : '#fbf5ec';
+    }
+
+    bindUI() {
+      window.addEventListener('resize', () => this.resize());
+
+      // Theme toggle
+      this.themeBtn.addEventListener('click', () => {
+        const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = next;
+        this.syncThemeButton();
+        try { localStorage.setItem('pet-my-cat-theme', next); } catch {}
+      });
+
+      // Pose selector
+      this.poseButtons.forEach((btn) => {
+        btn.addEventListener('click', () => this.selectPose(btn.dataset.pose));
+      });
+
+      // Proportions panel
+      this.propToggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const open = this.propPanel.hidden;
+        this.propPanel.hidden = !open;
+        this.propToggle.setAttribute('aria-expanded', String(open));
+      });
+
+      const onPropChange = () => {
+        this.syncProportions();
+        try {
+          localStorage.setItem('pet-my-cat-prop', JSON.stringify({
+            size: parseInt(this.sizeInput.value, 10),
+            width: parseInt(this.widthInput.value, 10)
+          }));
+        } catch {}
+      };
+      this.sizeInput.addEventListener('input', onPropChange);
+      this.widthInput.addEventListener('input', onPropChange);
+
+      document.addEventListener('pointerdown', (e) => {
+        if (!this.propPanel.hidden && !this.propPanel.contains(e.target) && e.target !== this.propToggle) {
+          this.propPanel.hidden = true;
+          this.propToggle.setAttribute('aria-expanded', 'false');
+        }
+      });
+
+      // Sound toggle
+      this.soundBtn.addEventListener('click', () => {
+        const next = !this.audio.enabled;
+        this.audio.setEnabled(next);
+        this.soundBtn.setAttribute('aria-checked', String(next));
+        if (next) this.audio.chirp();
+      });
+
+      // Fullscreen toggle
+      const updateFullIcon = () => {
+        const isFull = !!document.fullscreenElement || this.viewer.classList.contains('is-full');
+        this.expandBtn.setAttribute('aria-pressed', String(isFull));
+        this.expandBtn.querySelector('use').setAttribute('href', isFull ? '#exit' : '#full');
+        setTimeout(() => this.resize(), 60);
+      };
+      this.expandBtn.addEventListener('click', async () => {
+        if (document.fullscreenElement) {
+          await document.exitFullscreen().catch(() => {});
+        } else if (this.viewer.classList.contains('is-full')) {
+          this.viewer.classList.remove('is-full');
+        } else if (this.viewer.requestFullscreen) {
+          try {
+            await this.viewer.requestFullscreen();
+          } catch {
+            this.viewer.classList.add('is-full');
+          }
+        } else {
+          this.viewer.classList.add('is-full');
+        }
+        updateFullIcon();
+      });
+      document.addEventListener('fullscreenchange', updateFullIcon);
+
+      // Stage pointer events
+      const stagePoint = (e) => {
+        const rect = this.stage.getBoundingClientRect();
+        const lift = e.pointerType === 'touch' ? 42 : 0;
+        const x = ((e.clientX - rect.left) / rect.width) * STAGE_W;
+        const y = ((e.clientY - rect.top - lift) / rect.height) * STAGE_H;
+        return { x, y };
+      };
+
+      const markInteracted = () => {
+        if (!this.hasInteracted) {
+          this.hasInteracted = true;
+          this.hintEl.classList.add('hidden');
+        }
+      };
+
+      this.stage.addEventListener('pointerenter', (e) => {
+        if (e.pointerType === 'mouse') {
+          this.pointerType = 'mouse';
+          this.pointerOver = true;
+          this.pointer = stagePoint(e);
+          this.stage.dataset.over = 'true';
+        }
+      });
+
+      this.stage.addEventListener('pointerleave', (e) => {
+        if (e.pointerType === 'mouse' && !this.pointerDown) {
+          this.pointerOver = false;
+          this.stage.dataset.over = 'false';
+        }
+      });
+
+      this.stage.addEventListener('pointerdown', (e) => {
+        if (e.button && e.button !== 0) return;
+        e.preventDefault();
+        markInteracted();
+        this.autoStroke = null;
+        this.pointerType = e.pointerType || 'mouse';
+        this.pointerOver = true;
+        this.pointerDown = true;
+        this.pointer = stagePoint(e);
+        this.stage.dataset.over = 'true';
+        this.stage.dataset.pressed = 'true';
+        try { this.stage.setPointerCapture(e.pointerId); } catch {}
+
+        // Snap hand gently near arrival on touch
+        if (this.pointerType === 'touch' && this.hand.presence < 0.2) {
+          this.hand.x = this.pointer.x + 120;
+          this.hand.y = this.pointer.y + 180;
+        }
+
+        // Check if user grabbed/touched the tail
+        const cfg = POSES[this.poseKey];
+        if (cfg.hasTail && this.tail.hitTest(this.pointer.x, this.pointer.y).hit) {
+          this.tail.strokeActive = true;
+        }
+
+        // Unlock audio context if sound enabled
+        if (this.audio.enabled && this.audio.ctx && this.audio.ctx.state === 'suspended') {
+          this.audio.ctx.resume().catch(() => {});
+        }
+      });
+
+      this.stage.addEventListener('pointermove', (e) => {
+        if (!this.pointerOver && !this.pointerDown) return;
+        const p = stagePoint(e);
+        this.pointer = p;
+
+        // Allow smoothly sliding onto the tail during an active stroke
+        const cfg = POSES[this.poseKey];
+        if (this.pointerDown && cfg.hasTail && !this.tail.strokeActive) {
+          const hit = this.tail.hitTest(p.x, p.y);
+          if (hit.hit && hit.t > 0.12) {
+            this.tail.strokeActive = true;
+          }
+        }
+        // If user slides back onto the body past the tail root, return smoothly to body petting
+        if (this.pointerDown && this.tail.strokeActive && this.isInsideBody(p.x, p.y)) {
+          const distRoot = Math.hypot(p.x - this.tail.rootX, p.y - this.tail.rootY);
+          const distCenter = Math.hypot(
+            p.x - (this.bodyRect.x + this.bodyRect.w * 0.5),
+            p.y - (this.bodyRect.y + this.bodyRect.h * 0.5)
+          );
+          if (distCenter < distRoot * 1.15) {
+            this.tail.strokeActive = false;
+          }
+        }
+      });
+
+      const endPointer = (e) => {
+        if (!this.pointerDown) return;
+        this.pointerDown = false;
+        this.tail.strokeActive = false;
+        this.stage.dataset.pressed = 'false';
+        if (this.pointerType === 'touch') {
+          this.pointerOver = false;
+          this.stage.dataset.over = 'false';
+        }
+        try { this.stage.releasePointerCapture(e.pointerId); } catch {}
+      };
+      this.stage.addEventListener('pointerup', endPointer);
+      this.stage.addEventListener('pointercancel', endPointer);
+
+      // Keyboard controls (Space = stroke back, T = stroke tail, 1/2/3 = pose, M = sound, L = moonlight)
+      window.addEventListener('keydown', (e) => {
+        if (e.target && e.target.tagName === 'INPUT') return;
+        if (e.code === 'Space' || e.key === 'Enter') {
+          if (document.activeElement === this.stage || document.activeElement === document.body) {
+            e.preventDefault();
+            markInteracted();
+            this.autoStroke = { mode: 'back', t: 0 };
+          }
+        } else if (e.key === 't' || e.key === 'T') {
+          if (POSES[this.poseKey].hasTail) {
+            markInteracted();
+            this.autoStroke = { mode: 'tail', t: 0 };
+          }
+        } else if (e.key === '1') {
+          this.selectPose('stretch');
+        } else if (e.key === '2') {
+          this.selectPose('side');
+        } else if (e.key === '3') {
+          this.selectPose('portrait');
+        } else if (e.key === 'm' || e.key === 'M') {
+          this.soundBtn.click();
+        } else if (e.key === 'l' || e.key === 'L') {
+          this.themeBtn.click();
+        }
+      });
+    }
+
+    resize() {
+      const rect = this.stage.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      this.canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      this.canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      this.view = {
+        w: rect.width,
+        h: rect.height,
+        dpr,
+        scaleX: this.canvas.width / STAGE_W,
+        scaleY: this.canvas.height / STAGE_H
+      };
+    }
+
+    isInsideBody(px, py) {
+      const r = this.bodyRect;
+      const u = (px - r.x) / r.w;
+      const v = (py - r.y) / r.h;
+      if (u < 0.04 || u > 0.96 || v < 0.04 || v > 0.96) return false;
+      // Approximate soft ellipsoid silhouette per pose
+      if (this.poseKey === 'stretch') {
+        const dx = (u - 0.56) / 0.44;
+        const dy = (v - 0.42) / 0.34;
+        return dx * dx + dy * dy <= 1.25;
+      }
+      if (this.poseKey === 'side') {
+        const dx = (u - 0.47) / 0.40;
+        const dy = (v - 0.44) / 0.38;
+        return dx * dx + dy * dy <= 1.25;
+      }
+      // Portrait
+      const dx = (u - 0.46) / 0.44;
+      const dy = (v - 0.50) / 0.46;
+      return dx * dx + dy * dy <= 1.25;
+    }
+
+    updateAutoStroke(dt) {
+      if (!this.autoStroke) return;
+      this.autoStroke.t += dt;
+      const dur = 1.45;
+      const p = clamp(this.autoStroke.t / dur, 0, 1);
+      const ease = p * p * (3 - 2 * p);
+      const r = this.bodyRect;
+
+      if (this.autoStroke.mode === 'tail' && POSES[this.poseKey].hasTail) {
+        const pt = this.tail.pointAt(0.12 + 0.85 * ease);
+        this.pointer = { x: pt.x, y: pt.y };
+        this.tail.strokeActive = true;
+      } else {
+        if (this.poseKey === 'stretch') {
+          this.pointer = { x: r.x + lerp(0.84, 0.28, ease) * r.w, y: r.y + (0.34 + 0.05 * Math.sin(ease * Math.PI)) * r.h };
+        } else if (this.poseKey === 'side') {
+          this.pointer = { x: r.x + lerp(0.70, 0.26, ease) * r.w, y: r.y + lerp(0.20, 0.48, ease) * r.h };
+        } else {
+          this.pointer = { x: r.x + lerp(0.32, 0.54, ease) * r.w, y: r.y + (0.20 + 0.04 * Math.sin(ease * Math.PI)) * r.h };
+        }
+      }
+
+      if (this.autoStroke.t >= dur) {
+        this.autoStroke = null;
+        this.tail.strokeActive = false;
+      }
+    }
+
+    update(dt) {
+      this.time += dt;
+      this.updateAutoStroke(dt);
+
+      const activeDown = this.pointerDown || !!this.autoStroke;
+      const visible = this.pointerOver || activeDown;
+      const cfg = POSES[this.poseKey];
+
+      // Update hand spring kinematics
+      this.hand.presence = damp(this.hand.presence, visible ? 1 : 0, visible ? 9.5 : 6.0, dt);
+      const targetX = visible ? this.pointer.x : STAGE_W * 1.15;
+      const targetY = visible ? this.pointer.y : STAGE_H * 1.15;
+
+      const prevX = this.hand.x;
+      const prevY = this.hand.y;
+      const followRate = activeDown ? 24 : 15;
+      this.hand.x = damp(this.hand.x, targetX, followRate, dt);
+      this.hand.y = damp(this.hand.y, targetY, followRate, dt);
+
+      const instVx = (this.hand.x - prevX) / Math.max(dt, 0.004);
+      const instVy = (this.hand.y - prevY) / Math.max(dt, 0.004);
+      this.hand.vx = damp(this.hand.vx, clamp(instVx, -1600, 1600), 14, dt);
+      this.hand.vy = damp(this.hand.vy, clamp(instVy, -1600, 1600), 14, dt);
+
+      const onBody = this.isInsideBody(this.hand.x, this.hand.y);
+      const onTail = cfg.hasTail && this.tail.strokeActive;
+      this.hand.onCat = onBody || onTail;
+
+      const wantPress = activeDown && this.hand.onCat ? 1 : 0;
+      this.hand.press = damp(this.hand.press, wantPress, wantPress ? 18 : 11, dt);
+
+      // Natural wrist yaw following horizontal velocity & edge position
+      let desiredAngle = clamp(this.hand.vx * 0.00028, -0.26, 0.26) - clamp(this.hand.vy * 0.00012, -0.10, 0.10);
+      if (onTail) {
+        // Angle slightly to follow the tail direction
+        desiredAngle += clamp((this.tail.strokeTargetAngle - Math.PI) * 0.25, -0.35, 0.35);
+      }
+      this.hand.angle = damp(this.hand.angle, desiredAngle, 10, dt);
+
+      // Update body-space contact coordinates & skin drag
+      const r = this.bodyRect;
+      this.hand.contactU = (this.hand.x - r.x) / r.w;
+      this.hand.contactV = (this.hand.y - r.y) / r.h;
+
+      const speed = Math.hypot(this.hand.vx, this.hand.vy);
+      const isStroking = this.hand.press > 0.25 && speed > 22;
+
+      if (this.hand.press > 0.15 && onBody && !onTail) {
+        this.hand.dragX = damp(this.hand.dragX, clamp(this.hand.vx * 0.028, -26, 26) * this.hand.press, 14, dt);
+        this.hand.dragY = damp(this.hand.dragY, clamp(this.hand.vy * 0.024, -20, 20) * this.hand.press, 14, dt);
+      } else {
+        this.hand.dragX = damp(this.hand.dragX, 0, 9, dt);
+        this.hand.dragY = damp(this.hand.dragY, 0, 9, dt);
+      }
+
+      // Add subtle directional fur-nap trail when stroking across the body
+      if (isStroking && onBody && !onTail) {
+        const last = this.furTrails[this.furTrails.length - 1];
+        if (!last || Math.hypot(this.hand.x - last.x, this.hand.y - last.y) > 16) {
+          this.furTrails.push({
+            x: this.hand.x,
+            y: this.hand.y,
+            angle: Math.atan2(this.hand.vy, this.hand.vx),
+            life: 1.0
+          });
+          if (this.furTrails.length > 26) this.furTrails.shift();
+        }
+      }
+      for (let i = this.furTrails.length - 1; i >= 0; i--) {
+        this.furTrails[i].life -= dt * 0.45;
+        if (this.furTrails[i].life <= 0) this.furTrails.splice(i, 1);
+      }
+
+      // Comfort / Purring mood accumulation
+      const pettingRate = isStroking ? 0.34 : (this.hand.press > 0.25 ? 0.14 : -0.11);
+      this.comfort = clamp(this.comfort + pettingRate * dt, 0, 1);
+
+      // Anatomical sweet spots: head / ears / chin / belly
+      const cu = this.hand.contactU;
+      const cv = this.hand.contactV;
+      let nearHead = false;
+      if (this.hand.press > 0.2 && cfg.head) {
+        const dh = Math.hypot((cu - cfg.head.u) / cfg.head.rx, (cv - cfg.head.v) / cfg.head.ry);
+        if (dh < 1.35) {
+          nearHead = true;
+          this.comfort = clamp(this.comfort + 0.16 * dt, 0, 1);
+          // Head leans gently toward the petting hand
+          this.headLeanX = damp(this.headLeanX, clamp((cu - cfg.head.u) * 32, -14, 14), 6, dt);
+          this.headLeanY = damp(this.headLeanY, clamp((cv - cfg.head.v) * 26, -12, 14), 6, dt);
+          if (isStroking && Math.random() < dt * 1.4) {
+            this.earTwitch = 1.0;
+          }
+        }
+      }
+      if (!nearHead) {
+        this.headLeanX = damp(this.headLeanX, 0, 4, dt);
+        this.headLeanY = damp(this.headLeanY, 0, 4, dt);
+      }
+      this.earTwitch = damp(this.earTwitch, 0, 8, dt);
+
+      // Chin sweet spot (Portrait) -> extra blissful squint + soft chirp
+      if (this.hand.press > 0.25 && cfg.chin) {
+        const dc = Math.hypot((cu - cfg.chin.u) / cfg.chin.rx, (cv - cfg.chin.v) / cfg.chin.ry);
+        if (dc < 1.25) {
+          this.comfort = clamp(this.comfort + 0.22 * dt, 0, 1);
+          if (isStroking && this.comfort > 0.45) this.audio.chirp();
+        }
+      }
+
+      // Belly sweet spot (Side-lying) -> gentle playful paw twitch
+      if (this.hand.press > 0.25 && cfg.belly && isStroking) {
+        const db = Math.hypot((cu - cfg.belly.u) / cfg.belly.rx, (cv - cfg.belly.v) / cfg.belly.ry);
+        if (db < 1.2) {
+          this.pawTwitch = damp(this.pawTwitch, Math.sin(this.time * 14) * 0.8 + 0.5, 10, dt);
+        } else {
+          this.pawTwitch = damp(this.pawTwitch, 0, 6, dt);
+        }
+      } else {
+        this.pawTwitch = damp(this.pawTwitch, 0, 6, dt);
+      }
+
+      // Natural slow-blink & happy squint (Portrait mode)
+      this.blinkTimer -= dt;
+      if (this.blinkTimer <= 0) {
+        this.blinkPhase = 1.0;
+        this.blinkTimer = 3.2 + Math.random() * 4.0;
+      }
+      if (this.blinkPhase > 0) {
+        this.blinkPhase = Math.max(0, this.blinkPhase - dt * 3.8);
+      }
+      const blinkCurve = this.blinkPhase > 0 ? Math.sin(this.blinkPhase * Math.PI) : 0;
+      const targetSquint = Math.max(blinkCurve, smoothstep(0.18, 0.85, this.comfort) * (nearHead ? 0.96 : 0.72));
+      this.squint = damp(this.squint, targetSquint, 6.5, dt);
+
+      // Update articulated tail
+      if (cfg.hasTail) {
+        this.tail.update(dt, this.comfort, this.pointer, activeDown);
+      }
+
+      // Subtle floating purr warmth particles when deeply relaxed
+      this.particleCooldown -= dt;
+      if (this.comfort > 0.55 && isStroking && this.particleCooldown <= 0) {
+        this.particleCooldown = 0.75 + Math.random() * 0.75;
+        this.particles.push({
+          x: this.hand.x + (Math.random() - 0.5) * 70,
+          y: this.hand.y - 25 + (Math.random() - 0.5) * 30,
+          vy: -26 - Math.random() * 18,
+          vx: (Math.random() - 0.5) * 14,
+          size: 7 + Math.random() * 6,
+          life: 1.0
+        });
+      }
+      for (let i = this.particles.length - 1; i >= 0; i--) {
+        const pt = this.particles[i];
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.life -= dt * 0.52;
+        if (pt.life <= 0) this.particles.splice(i, 1);
+      }
+
+      // Update Purr Audio & Subtle Pill Badge
+      this.audio.update(dt, this.comfort, isStroking || this.hand.press > 0.25);
+      if (this.comfort > 0.28) {
+        this.purrBadge.classList.add('active');
+        this.purrLabel.textContent = this.comfort > 0.75 ? '超舒服呼嚕中…' : '呼嚕呼嚕…';
+      } else {
+        this.purrBadge.classList.remove('active');
+      }
+    }
+
+    computeDeformedMesh() {
+      const cfg = POSES[this.poseKey];
+      const { body } = this.getPoseAssets();
+      const r = this.bodyRect;
+      const cols = this.cols;
+      const rows = this.rows;
+
+      // Gentle breathing rhythm (slower and deeper when purring happily)
+      const breathFreq = 1.9 - 0.35 * this.comfort;
+      const breathWave = Math.sin(this.time * breathFreq);
+      const breathAmp = (0.014 + 0.008 * this.comfort) * r.h;
+
+      const cu = this.hand.contactU;
+      const cv = this.hand.contactV;
+      const press = this.hand.press;
+
+      for (let j = 0; j <= rows; j++) {
+        const v = j / rows;
+        for (let i = 0; i <= cols; i++) {
+          const u = i / cols;
+          let x = r.x + u * r.w;
+          let y = r.y + v * r.h;
+
+          // 1. Body chonkiness / torso fullness (preserves head & ears naturally)
+          const dtU = (u - cfg.torso.u) / cfg.torso.rx;
+          const dtV = (v - cfg.torso.v) / cfg.torso.ry;
+          const torsoW = Math.exp(-(dtU * dtU * 0.9 + dtV * dtV * 0.9));
+          const chonkDelta = (this.catChonk - 1.0) * torsoW;
+          if (this.poseKey === 'portrait') {
+            x += (u - cfg.torso.u) * r.w * chonkDelta * 0.55;
+          } else {
+            y += (v - cfg.torso.v) * r.h * chonkDelta * 0.65;
+            x += (u - cfg.torso.u) * r.w * chonkDelta * 0.16;
+          }
+
+          // 2. Breathing expansion along torso
+          const bFactor = torsoW * breathWave * breathAmp;
+          y += (v - cfg.torso.v) * bFactor * 1.15 - torsoW * Math.max(0, breathWave) * breathAmp * 0.25;
+          if (cfg.breathAxis === 'xy') {
+            x += (u - cfg.torso.u) * bFactor * 0.45;
+          }
+
+          // 3. Tactile petting press + local skin drag (BareSkin-inspired)
+          if (press > 0.01 && !this.tail.strokeActive) {
+            const du = (u - cu) * (r.w / 165);
+            const dv = (v - cv) * (r.h / 165);
+            const d2 = du * du + dv * dv;
+            if (d2 < 6.5) {
+              const env = Math.exp(-d2 * 0.85) * press;
+              // Soft downward cushion indentation + slight lateral squish
+              y += env * 13.5 + dv * env * 5.0;
+              x += du * env * 4.5;
+              // Skin/coat slides smoothly in stroke direction
+              x += this.hand.dragX * env * 0.85;
+              y += this.hand.dragY * env * 0.85;
+            }
+          }
+
+          // 4. Head lean & ear twitch when petting near head/ears
+          if (cfg.head) {
+            const dhU = (u - cfg.head.u) / (cfg.head.rx * 1.4);
+            const dhV = (v - cfg.head.v) / (cfg.head.ry * 1.4);
+            const headW = Math.exp(-(dhU * dhU + dhV * dhV));
+            x += this.headLeanX * headW;
+            y += this.headLeanY * headW;
+          }
+          if (cfg.ears && this.earTwitch > 0.01) {
+            for (const ear of cfg.ears) {
+              const deU = (u - ear.u) / ear.rx;
+              const deV = (v - ear.v) / ear.ry;
+              const earW = Math.exp(-(deU * deU + deV * deV));
+              const flick = Math.sin(this.time * 42) * 5.5 * this.earTwitch * earW;
+              x += flick * 0.7;
+              y += Math.abs(flick) * 0.9;
+            }
+          }
+
+          // 5. Playful paw twitch when belly is tickled (Pose 2)
+          if (cfg.paws && Math.abs(this.pawTwitch) > 0.01) {
+            for (const paw of cfg.paws) {
+              const dpU = (u - paw.u) / paw.rx;
+              const dpV = (v - paw.v) / paw.ry;
+              const pawW = Math.exp(-(dpU * dpU + dpV * dpV));
+              y -= this.pawTwitch * 7.5 * pawW;
+              x += this.pawTwitch * 4.0 * pawW;
+            }
+          }
+
+          const idx = j * (cols + 1) + i;
+          const vert = this.meshVerts[idx];
+          vert.x = x;
+          vert.y = y;
+          vert.u = u * body.width;
+          vert.v = v * body.height;
+        }
+      }
+    }
+
+    drawPortraitEyelids(ctx) {
+      if (this.poseKey !== 'portrait' || this.squint < 0.03) return;
+      const cfg = POSES.portrait;
+      const r = this.bodyRect;
+
+      // Sample head lean offset for eyes
+      for (const eye of cfg.eyes) {
+        const ex = r.x + eye.u * r.w + this.headLeanX * 0.85;
+        const ey = r.y + eye.v * r.h + this.headLeanY * 0.85;
+        const rx = eye.rx * r.w;
+        const ry = eye.ry * r.h;
+        const close = clamp(this.squint, 0, 1);
+
+        ctx.save();
+        ctx.translate(ex, ey);
+        ctx.rotate(eye.tilt);
+
+        // Clip to eye opening ellipse
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx * 1.06, ry * 1.15, 0, 0, Math.PI * 2);
+        ctx.clip();
+
+        // Warm golden-brown fur-toned upper eyelid descending smoothly
+        const lidBottom = lerp(-ry * 1.15, ry * 0.86, close);
+        const grad = ctx.createLinearGradient(0, -ry * 1.2, 0, lidBottom + 6);
+        grad.addColorStop(0, '#9c7148');
+        grad.addColorStop(0.55, '#865f3b');
+        grad.addColorStop(0.9, '#6a4a2d');
+        grad.addColorStop(1, '#362315');
+
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.moveTo(-rx * 1.25, -ry * 1.5);
+        ctx.lineTo(rx * 1.25, -ry * 1.5);
+        ctx.lineTo(rx * 1.25, lidBottom - ry * 0.18);
+        ctx.quadraticCurveTo(0, lidBottom + ry * 0.36 * close, -rx * 1.25, lidBottom - ry * 0.14);
+        ctx.closePath();
+        ctx.fill();
+
+        // Delicate happy squint lash line
+        ctx.strokeStyle = `rgba(34, 22, 13, ${0.45 + 0.45 * close})`;
+        ctx.lineWidth = Math.max(2.2, ry * 0.14);
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(-rx * 0.92, lidBottom - ry * 0.12);
+        ctx.quadraticCurveTo(0, lidBottom + ry * 0.34 * close, rx * 0.92, lidBottom - ry * 0.16);
+        ctx.stroke();
+
+        ctx.restore();
+      }
+    }
+
+    drawFurSheen(ctx) {
+      if (this.furTrails.length === 0) return;
+      ctx.save();
+      for (const tr of this.furTrails) {
+        const a = tr.life * 0.14;
+        ctx.save();
+        ctx.translate(tr.x, tr.y);
+        ctx.rotate(tr.angle);
+        const grad = ctx.createRadialGradient(0, -5, 2, 0, 0, 44);
+        grad.addColorStop(0, `rgba(255, 236, 205, ${a})`);
+        grad.addColorStop(0.5, `rgba(92, 62, 34, ${a * 0.45})`);
+        grad.addColorStop(1, 'rgba(92, 62, 34, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 46, 22, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    drawHand(ctx) {
+      if (this.hand.presence < 0.01 || !this.assets.hand) return;
+      const cfg = POSES[this.poseKey];
+      const img = this.assets.hand;
+      const hScale = cfg.handScale * (1 - 0.055 * this.hand.press);
+      const drawW = img.width * hScale;
+      const drawH = img.height * hScale;
+
+      // Fingertip / palm contact anchor inside hand-open.png (index/middle fingertips upper-left)
+      const anchorX = drawW * 0.21;
+      const anchorY = drawH * 0.13;
+
+      const lift = (1 - this.hand.press) * 28;
+      const hx = this.hand.x + lift * 0.55;
+      const hy = this.hand.y - lift * 0.85;
+
+      // 1. Soft dynamic cast shadow onto the cat's fur
+      ctx.save();
+      ctx.globalAlpha = this.hand.presence * (0.14 + 0.18 * this.hand.press);
+      const shOffX = 10 + (1 - this.hand.press) * 26;
+      const shOffY = 14 + (1 - this.hand.press) * 32;
+      ctx.translate(hx + shOffX, hy + shOffY);
+      ctx.rotate(this.hand.angle);
+      const sgrad = ctx.createRadialGradient(drawW * 0.08, drawH * 0.08, 12, drawW * 0.12, drawH * 0.14, drawW * 0.36);
+      sgrad.addColorStop(0, 'rgba(34, 22, 12, 0.65)');
+      sgrad.addColorStop(1, 'rgba(34, 22, 12, 0)');
+      ctx.fillStyle = sgrad;
+      ctx.beginPath();
+      ctx.ellipse(drawW * 0.08, drawH * 0.12, drawW * 0.34, drawH * 0.20, -0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // 2. Photographic Overhead Hand
+      ctx.save();
+      ctx.globalAlpha = this.hand.presence;
+      ctx.translate(hx, hy);
+      ctx.rotate(this.hand.angle);
+      // Slight gentle press foreshortening when stroking into the coat
+      ctx.scale(1 + 0.025 * this.hand.press, 1 - 0.03 * this.hand.press);
+      ctx.drawImage(img, -anchorX, -anchorY, drawW, drawH);
+      ctx.restore();
+    }
+
+    drawParticles(ctx) {
+      if (this.particles.length === 0) return;
+      const dark = document.documentElement.dataset.theme === 'dark';
+      ctx.save();
+      for (const p of this.particles) {
+        const alpha = Math.sin(p.life * Math.PI) * 0.55;
+        ctx.fillStyle = dark ? `rgba(180, 217, 250, ${alpha})` : `rgba(224, 134, 92, ${alpha})`;
+        const s = p.size * (0.7 + 0.35 * (1 - p.life));
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        // Minimal delicate heart silhouette
+        ctx.beginPath();
+        ctx.moveTo(0, s * 0.35);
+        ctx.bezierCurveTo(-s, -s * 0.35, -s * 0.6, -s * 1.1, 0, -s * 0.45);
+        ctx.bezierCurveTo(s * 0.6, -s * 1.1, s, -s * 0.35, 0, s * 0.35);
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    render() {
+      const ctx = this.ctx;
+      const cfg = POSES[this.poseKey];
+      const { body, tail } = this.getPoseAssets();
+      if (!body || !this.assets.room) return;
+
+      ctx.save();
+      ctx.scale(this.view.scaleX, this.view.scaleY);
+
+      // 1. Cozy Room Background
+      if (this.poseKey === 'portrait') {
+        // Warm soft-focus bokeh background for close-up portrait mode
+        ctx.save();
+        ctx.filter = 'blur(12px) brightness(0.96)';
+        ctx.drawImage(this.assets.room, -30, -30, STAGE_W + 60, STAGE_H + 60);
+        ctx.restore();
+        const vig = ctx.createRadialGradient(STAGE_W * 0.5, STAGE_H * 0.48, STAGE_W * 0.16, STAGE_W * 0.5, STAGE_H * 0.5, STAGE_W * 0.62);
+        vig.addColorStop(0, 'rgba(255, 245, 230, 0.16)');
+        vig.addColorStop(1, 'rgba(46, 32, 20, 0.34)');
+        ctx.fillStyle = vig;
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+      } else {
+        ctx.drawImage(this.assets.room, 0, 0, STAGE_W, STAGE_H);
+      }
+
+      // 2. Soft Contact Shadow underneath cat body & tail
+      const r = this.bodyRect;
+      ctx.save();
+      const shX = r.x + r.w * 0.52;
+      const shY = r.y + r.h * (0.55 + cfg.shadowOffsetY);
+      const shRx = r.w * 0.48 * cfg.shadowScaleX;
+      const shRy = r.h * 0.44 * cfg.shadowScaleY * (1 + 0.04 * this.hand.press);
+      const shGrad = ctx.createRadialGradient(shX, shY, shRy * 0.15, shX, shY, Math.max(shRx, shRy));
+      shGrad.addColorStop(0, 'rgba(40, 26, 15, 0.34)');
+      shGrad.addColorStop(0.65, 'rgba(40, 26, 15, 0.16)');
+      shGrad.addColorStop(1, 'rgba(40, 26, 15, 0)');
+      ctx.fillStyle = shGrad;
+      ctx.save();
+      ctx.translate(shX, shY);
+      ctx.scale(shRx / Math.max(shRx, shRy), shRy / Math.max(shRx, shRy));
+      ctx.beginPath();
+      ctx.arc(0, 0, Math.max(shRx, shRy), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.restore();
+
+      if (cfg.hasTail && tail) {
+        this.tail.drawShadow(ctx);
+      }
+
+      // 3. Articulated Real Cat Tail (drawn slightly behind rump root so the fur seam melts seamlessly!)
+      if (cfg.hasTail && tail) {
+        this.tail.draw(ctx, tail);
+      }
+
+      // 4. Deformable Real Cat Body Mesh
+      this.computeDeformedMesh();
+      const cols = this.cols;
+      const rows = this.rows;
+      for (let j = 0; j < rows; j++) {
+        for (let i = 0; i < cols; i++) {
+          const i00 = j * (cols + 1) + i;
+          const i10 = i00 + 1;
+          const i01 = i00 + (cols + 1);
+          const i11 = i01 + 1;
+          drawTexturedTriangle(ctx, body, this.meshVerts[i00], this.meshVerts[i10], this.meshVerts[i11]);
+          drawTexturedTriangle(ctx, body, this.meshVerts[i00], this.meshVerts[i11], this.meshVerts[i01]);
+        }
+      }
+
+      // 5. Portrait Happy Eyelid Squint & Directional Fur Nap Sheen
+      this.drawPortraitEyelids(ctx);
+      this.drawFurSheen(ctx);
+
+      // 6. Subtle Floating Warmth Particles
+      this.drawParticles(ctx);
+
+      // 7. Realistic Overhead Petting Hand
+      this.drawHand(ctx);
+
+      // 8. Moonlight Night Mode Filter (multiply + soft dark screen lift)
+      if (document.documentElement.dataset.theme === 'dark') {
+        ctx.save();
+        ctx.globalCompositeOperation = 'multiply';
+        ctx.drawImage(this.moonCanvas, 0, 0, STAGE_W, STAGE_H);
+        ctx.globalCompositeOperation = 'screen';
+        ctx.fillStyle = '#070d19';
+        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    loop(now) {
+      const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+      this.lastTime = now;
+      this.update(dt);
+      this.render();
+      requestAnimationFrame((t) => this.loop(t));
+    }
+  }
+
+  new PetMyCatApp();
+})();

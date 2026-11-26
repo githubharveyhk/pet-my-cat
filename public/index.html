@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#fbf5ec">
+  <meta name="description" content="摸摸我的虎斑貓 — 隨時隨地享受療癒摸貓、揉耳朵、順尾巴與真實呼嚕聲。">
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const requested = new URLSearchParams(location.search).get('theme');
+      let stored;
+      try { stored = localStorage.getItem('pet-my-cat-theme'); } catch {}
+      const theme = [requested, stored].find(v => v === 'light' || v === 'dark') || 'light';
+      root.dataset.theme = theme;
+      document.querySelector('meta[name="theme-color"]').content = theme === 'dark' ? '#101722' : '#fbf5ec';
+    })();
+  </script>
+  <title>摸摸我的貓 · Pet My Cat</title>
+  <link rel="icon" type="image/jpeg" href="/assets/thumb-3.jpg">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="moon" viewBox="0 0 24 24">
+      <path d="M19.5 15.5A8.7 8.7 0 0 1 8.5 4.3a8.5 8.5 0 1 0 11 11.2Z"/>
+    </symbol>
+    <symbol id="sun" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="3.8"/>
+      <path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.5 1.5m11.2 11.2 1.5 1.5M4.9 19.1l1.5-1.5M17.6 6.4l1.5-1.5"/>
+    </symbol>
+    <symbol id="full" viewBox="0 0 24 24">
+      <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>
+    </symbol>
+    <symbol id="exit" viewBox="0 0 24 24">
+      <path d="M4 9h5V4m6 0v5h5M4 15h5v5m6 0v-5h5"/>
+    </symbol>
+    <symbol id="speaker" viewBox="0 0 24 24">
+      <path d="M3 9h4l5-4v14l-5-4H3z"/>
+    </symbol>
+    <symbol id="muted" viewBox="0 0 24 24">
+      <path d="m16 9 5 6m0-6-5 6"/>
+    </symbol>
+    <symbol id="waves" viewBox="0 0 24 24">
+      <path d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+    </symbol>
+    <symbol id="adjust" viewBox="0 0 24 24">
+      <path d="M4 7h5m4 0h7M4 17h10m4 0h2"/>
+      <circle cx="11" cy="7" r="2.4"/>
+      <circle cx="16" cy="17" r="2.4"/>
+    </symbol>
+    <g id="shape-head">
+      <path d="m10 9 .4-6 3.6 2a8 8 0 0 1 4 0l3.6-2 .4 6c0 3-2.7 5.2-6 5.2S10 12 10 9Z"/>
+    </g>
+    <g id="shape-tail">
+      <path d="M17.5 23c6 5.3 10.2.2 7-3.8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+    </g>
+    <g id="shape-cat">
+      <use href="#shape-tail"/>
+      <ellipse cx="16" cy="18.2" rx="7.5" ry="9"/>
+      <use href="#shape-head"/>
+    </g>
+  </svg>
+
+  <main>
+    <section id="viewer" aria-label="摸摸我的貓">
+      <button id="theme" class="icon-button" role="switch" aria-label="切換月光模式" aria-checked="false" title="切換日光 / 月光模式">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <use class="moon" href="#moon"/>
+          <use class="sun" href="#sun"/>
+        </svg>
+      </button>
+
+      <div class="playfield">
+        <div id="stage" tabindex="0" aria-keyshortcuts="Space Enter T" role="group" aria-label="摸貓互動區域" aria-describedby="gesture">
+          <canvas id="scene" aria-hidden="true"></canvas>
+          <div id="hint" class="hint" aria-hidden="true">輕輕滑動撫摸貓咪或尾巴</div>
+          <div id="purr-badge" class="purr-badge" aria-hidden="true">
+            <span class="purr-dot"></span>
+            <span id="purr-label">呼嚕呼嚕…</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="choices" role="group" aria-label="選擇姿勢">
+          <button data-pose="stretch" aria-label="趴睡伸懶腰" aria-pressed="true" title="趴睡伸懶腰（摸背與尾巴）">
+            <span class="coat coat-1" aria-hidden="true"></span>
+            <span class="pose-tag">伸懶腰</span>
+          </button>
+          <button data-pose="side" aria-label="側躺放空" aria-pressed="false" title="側躺放空（摸肚皮、背與尾巴）">
+            <span class="coat coat-2" aria-hidden="true"></span>
+            <span class="pose-tag">側躺</span>
+          </button>
+          <button data-pose="portrait" aria-label="近距摸頭" aria-pressed="false" title="近距大頭照（揉額頭、耳朵與下巴）">
+            <span class="coat coat-3" aria-hidden="true"></span>
+            <span class="pose-tag">摸頭</span>
+          </button>
+        </div>
+
+        <div class="tools">
+          <button id="proportions-toggle" class="icon-button" aria-label="調整貓咪體型" aria-expanded="false" aria-controls="proportions-panel" title="調整貓咪大小與圓潤度">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#adjust"/></svg>
+          </button>
+          <div id="proportions-panel" role="group" aria-label="貓咪體型設定" hidden>
+            <div class="proportion-row">
+              <svg aria-hidden="true" viewBox="0 0 32 32"><use href="#shape-cat" transform="translate(16 16) scale(.65) translate(-16 -16)"/></svg>
+              <input id="cat-size" type="range" aria-label="貓咪大小" min="0" max="10" step="1" value="5">
+              <svg aria-hidden="true" viewBox="0 0 32 32"><use href="#shape-cat" transform="translate(16 16) scale(1.05) translate(-16 -16)"/></svg>
+            </div>
+            <div class="proportion-row">
+              <svg aria-hidden="true" viewBox="0 0 32 32"><use href="#shape-tail"/><ellipse cx="16" cy="18.2" rx="4.9" ry="9"/><use href="#shape-head"/></svg>
+              <input id="cat-width" type="range" aria-label="貓咪圓潤度" min="0" max="10" step="1" value="5">
+              <svg aria-hidden="true" viewBox="0 0 32 32"><use href="#shape-tail"/><ellipse cx="16" cy="18.2" rx="10.5" ry="9"/><use href="#shape-head"/></svg>
+            </div>
+          </div>
+
+          <button id="sound" class="icon-button" role="switch" aria-label="呼嚕聲音效" aria-checked="false" title="開啟 / 關閉呼嚕聲">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <use href="#speaker"/>
+              <use class="muted" href="#muted"/>
+              <use class="waves" href="#waves"/>
+            </svg>
+          </button>
+
+          <button id="expand" class="icon-button" aria-label="切換全螢幕" aria-pressed="false" title="切換全螢幕">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#full"/></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <footer class="profile">
+      <span>Pet My Cat · 專屬虎斑貓摸貓模擬器</span>
+    </footer>
+
+    <p id="gesture" class="sr">在貓咪的頭、耳朵或背部滑動即可撫摸。沿著尾巴向外滑動可以順尾巴並讓尾巴伸展。鍵盤空白鍵可摸背，T 鍵可順尾巴。</p>
+    <p id="notice" class="sr" aria-live="polite" role="status"></p>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
