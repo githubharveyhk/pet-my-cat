@@ -81,14 +81,41 @@
       hasTail: false,
       head: { u: 0.40, v: 0.28, rx: 0.36, ry: 0.22 },
       ears: [
-        { u: 0.10, v: 0.10, rx: 0.14, ry: 0.12 },
-        { u: 0.70, v: 0.09, rx: 0.16, ry: 0.13 }
+        { u: 0.10, v: 0.10, rx: 0.14, ry: 0.12, side: -1 },
+        { u: 0.70, v: 0.09, rx: 0.16, ry: 0.13, side: 1 }
       ],
       chin: { u: 0.38, v: 0.48, rx: 0.24, ry: 0.10 },
       torso: { u: 0.48, v: 0.72, rx: 0.40, ry: 0.26 },
+      // Calibrated pixel-by-pixel to cat3-portrait.png (504x880)
       eyes: [
-        { u: 0.162, v: 0.296, rx: 0.076, ry: 0.032, tilt: 0.16 },
-        { u: 0.464, v: 0.278, rx: 0.088, ry: 0.038, tilt: -0.14 }
+        {
+          outer: { u: 0.102, v: 0.281 },
+          inner: { u: 0.217, v: 0.316 },
+          top: { u: 0.158, v: 0.270 },
+          bot: { u: 0.160, v: 0.328 },
+          center: { u: 0.159, v: 0.300 },
+          rx: 0.062,
+          ry: 0.030,
+          upperSampleDy: -34,
+          upperSampleDx: -2,
+          lowerSampleDy: 30,
+          lowerSampleDx: 2,
+          side: -1
+        },
+        {
+          outer: { u: 0.542, v: 0.258 },
+          inner: { u: 0.394, v: 0.303 },
+          top: { u: 0.461, v: 0.246 },
+          bot: { u: 0.469, v: 0.319 },
+          center: { u: 0.468, v: 0.283 },
+          rx: 0.078,
+          ry: 0.037,
+          upperSampleDy: -40,
+          upperSampleDx: 2,
+          lowerSampleDy: 36,
+          lowerSampleDx: -2,
+          side: 1
+        }
       ],
       shadowOffsetY: 0.04,
       shadowScaleX: 0.68,
@@ -438,14 +465,14 @@
     }
   }
 
-  // Fast affine-mapped textured triangle with tiny 0.55px expansion to avoid seam cracks
+  // Fast affine-mapped textured triangle with tiny 0.9px expansion to eliminate hairline seam cracks
   function drawTexturedTriangle(ctx, img, p0, p1, p2) {
     const cx = (p0.x + p1.x + p2.x) / 3;
     const cy = (p0.y + p1.y + p2.y) / 3;
     const expand = (p) => {
       const dx = p.x - cx, dy = p.y - cy;
       const d = Math.hypot(dx, dy) || 1;
-      const s = 0.55 / d;
+      const s = 0.95 / d;
       return { x: p.x + dx * s, y: p.y + dy * s };
     };
     const e0 = expand(p0), e1 = expand(p1), e2 = expand(p2);
@@ -514,21 +541,30 @@
       this.time = 0;
       this.comfort = 0; // 0..1 contentment
       this.squint = 0; // 0..1 happy slow-blink / eye closure
-      this.blinkTimer = 2.8;
-      this.blinkPhase = 0;
+      this.squintL = 0;
+      this.squintR = 0;
+      this.squintOverride = null;
+      this.blinkTimer = 3.2;
+      this.blinkTime = -1; // -1 = idle, 0..blinkDur = active asymmetric slow-blink
+      this.blinkDur = 1.15;
+      this.wasPetting = false;
       this.earTwitch = 0;
+      this.earRelax = 0;
       this.headLeanX = 0;
       this.headLeanY = 0;
+      this.chinLift = 0;
       this.pawTwitch = 0;
       this.hasInteracted = false;
 
       // Mesh grid resolution
-      this.cols = 22;
-      this.rows = 14;
+      this.cols = 24;
+      this.rows = 18;
       this.meshVerts = [];
       for (let i = 0; i < (this.cols + 1) * (this.rows + 1); i++) {
         this.meshVerts.push({ x: 0, y: 0, u: 0, v: 0 });
       }
+      this.eyeLids = null;
+      this.portraitBgCanvas = null;
 
       // Pointer & Hand state (in virtual 1517x935 stage space)
       this.pointerOver = false;
@@ -613,9 +649,13 @@
           Object.entries(sources).map(async ([k, src]) => [k, await this.loadImage(src)])
         );
         for (const [k, img] of entries) this.assets[k] = img;
+        this.eyeLids = this.buildEyelidTextures(this.assets.portraitBody);
+        this.portraitBgCanvas = this.buildPortraitBackground(this.assets.room);
 
         this.resize();
         this.applyPoseLayout(true);
+        this.update(0.016);
+        this.render();
         this.stage.dataset.ready = 'true';
         this.lastTime = performance.now();
         requestAnimationFrame((now) => this.loop(now));
@@ -623,6 +663,108 @@
         console.error('Failed to load assets:', err);
         this.hintEl.textContent = '圖片載入失敗，請重新整理頁面。';
       }
+    }
+
+    buildPortraitBackground(roomImg) {
+      const c = document.createElement('canvas');
+      c.width = 760;
+      c.height = 468;
+      const g = c.getContext('2d');
+      g.save();
+      g.filter = 'blur(7px) brightness(0.96)';
+      g.drawImage(roomImg, -20, -20, c.width + 40, c.height + 40);
+      g.restore();
+      const vig = g.createRadialGradient(c.width * 0.5, c.height * 0.48, c.width * 0.16, c.width * 0.5, c.height * 0.5, c.width * 0.62);
+      vig.addColorStop(0, 'rgba(255, 245, 230, 0.16)');
+      vig.addColorStop(1, 'rgba(46, 32, 20, 0.34)');
+      g.fillStyle = vig;
+      g.fillRect(0, 0, c.width, c.height);
+      return c;
+    }
+
+    // Build pure, unstretched, soft-feathered real-fur eyelid textures strictly from brow/cheek fur
+    buildEyelidTextures(portraitImg) {
+      const pw = portraitImg.width;
+      const ph = portraitImg.height;
+      return POSES.portrait.eyes.map((eye) => {
+        const ox = eye.outer.u * pw, oy = eye.outer.v * ph;
+        const ix = eye.inner.u * pw, iy = eye.inner.v * ph;
+        const lx = eye.side === -1 ? ox : ix;
+        const ly = eye.side === -1 ? oy : iy;
+        const rxPt = eye.side === -1 ? ix : ox;
+        const ryPt = eye.side === -1 ? iy : oy;
+        const angle = Math.atan2(ryPt - ly, rxPt - lx);
+        const spanW = Math.hypot(rxPt - lx, ryPt - ly);
+        const cx = (lx + rxPt) * 0.5;
+        const cy = (ly + ryPt) * 0.5;
+        const topPx = eye.top.v * ph;
+        const botPx = eye.bot.v * ph;
+
+        // Render eye-aligned face strip at crisp 2x scale
+        const z = 2;
+        const stripW = Math.round(spanW * 1.60 * z);
+        const stripH = Math.round(spanW * 2.10 * z);
+        const aligned = document.createElement('canvas');
+        aligned.width = stripW;
+        aligned.height = stripH;
+        const ag = aligned.getContext('2d');
+        ag.save();
+        ag.translate(stripW * 0.5, stripH * 0.5);
+        ag.scale(z, z);
+        ag.rotate(-angle);
+        ag.drawImage(portraitImg, -cx, -cy);
+        ag.restore();
+
+        const eyeHalfH = Math.max(15, (botPx - topPx) * 0.50) * z;
+        const midY = stripH * 0.5;
+        const texW = stripW;
+        const texH = Math.round(eyeHalfH * 2.25);
+
+        // 1. Upper lid texture: 1:1 natural scale brow fur directly above the eye (no vertical smearing!)
+        const upSrcBottom = Math.max(12, Math.floor(midY - eyeHalfH - 3 * z));
+        const upSrcH = Math.min(texH, upSrcBottom);
+        const upSrcTop = upSrcBottom - upSrcH;
+
+        const upCanvas = document.createElement('canvas');
+        upCanvas.width = texW;
+        upCanvas.height = texH;
+        const ug = upCanvas.getContext('2d');
+        // Draw at crisp near-1:1 aspect ratio
+        ug.drawImage(aligned, 0, upSrcTop, stripW, upSrcH, 0, 0, texW, texH);
+
+        // Gently blend subtle fine velvety feline-eyelid fur warmth (cats' eyelids have shorter, slightly softer warm-taupe fur)
+        const tint = ug.createLinearGradient(0, 0, 0, texH);
+        tint.addColorStop(0, 'rgba(130, 92, 58, 0.04)');
+        tint.addColorStop(0.55, 'rgba(116, 80, 50, 0.16)');
+        tint.addColorStop(0.86, 'rgba(66, 44, 26, 0.28)');
+        tint.addColorStop(1, 'rgba(28, 18, 10, 0.52)');
+        ug.fillStyle = tint;
+        ug.fillRect(0, 0, texW, texH);
+
+        // 2. Lower lid texture: 1:1 natural scale creamy cheek/under-eye fur directly below the eye
+        const loSrcTop = Math.min(stripH - 20, Math.ceil(midY + eyeHalfH + 3 * z));
+        const loSrcH = Math.min(texH, stripH - loSrcTop);
+
+        const loCanvas = document.createElement('canvas');
+        loCanvas.width = texW;
+        loCanvas.height = texH;
+        const lg = loCanvas.getContext('2d');
+        lg.drawImage(aligned, 0, loSrcTop, stripW, loSrcH, 0, 0, texW, texH);
+
+        const loShade = lg.createLinearGradient(0, 0, 0, texH);
+        loShade.addColorStop(0, 'rgba(34, 22, 13, 0.30)');
+        loShade.addColorStop(0.28, 'rgba(130, 96, 66, 0.10)');
+        loShade.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        lg.fillStyle = loShade;
+        lg.fillRect(0, 0, texW, texH);
+
+        // Reusable per-eye scratch canvas for soft feathered alpha compositing (eliminates hard oval seam!)
+        const scratch = document.createElement('canvas');
+        scratch.width = 220;
+        scratch.height = 170;
+
+        return { upCanvas, loCanvas, scratch, angle };
+      });
     }
 
     getPoseAssets() {
@@ -678,7 +820,13 @@
 
     loadSavedPrefs() {
       try {
-        const requestedPose = new URLSearchParams(location.search).get('pose');
+        const params = new URLSearchParams(location.search);
+        const requestedPose = params.get('pose');
+        const requestedSquint = params.get('squint');
+        if (requestedSquint !== null && !Number.isNaN(parseFloat(requestedSquint))) {
+          this.squintOverride = clamp(parseFloat(requestedSquint), 0, 1);
+          this.squint = this.squintL = this.squintR = this.squintOverride;
+        }
         const savedPose = requestedPose || localStorage.getItem('pet-my-cat-pose');
         if (savedPose && POSES[savedPose]) {
           this.poseKey = savedPose;
@@ -1066,15 +1214,19 @@
       const cu = this.hand.contactU;
       const cv = this.hand.contactV;
       let nearHead = false;
-      if (this.hand.press > 0.2 && cfg.head) {
+      let hoverNearFace = false;
+      if (cfg.head) {
         const dh = Math.hypot((cu - cfg.head.u) / cfg.head.rx, (cv - cfg.head.v) / cfg.head.ry);
-        if (dh < 1.35) {
+        if (this.hand.presence > 0.3 && dh < 1.35) {
+          hoverNearFace = true;
+        }
+        if (this.hand.press > 0.2 && dh < 1.35) {
           nearHead = true;
           this.comfort = clamp(this.comfort + 0.16 * dt, 0, 1);
           // Head leans gently toward the petting hand
-          this.headLeanX = damp(this.headLeanX, clamp((cu - cfg.head.u) * 32, -14, 14), 6, dt);
-          this.headLeanY = damp(this.headLeanY, clamp((cv - cfg.head.v) * 26, -12, 14), 6, dt);
-          if (isStroking && Math.random() < dt * 1.4) {
+          this.headLeanX = damp(this.headLeanX, clamp((cu - cfg.head.u) * 30, -13, 13), 6, dt);
+          this.headLeanY = damp(this.headLeanY, clamp((cv - cfg.head.v) * 24, -10, 13), 6, dt);
+          if (isStroking && Math.random() < dt * 1.3) {
             this.earTwitch = 1.0;
           }
         }
@@ -1085,14 +1237,21 @@
       }
       this.earTwitch = damp(this.earTwitch, 0, 8, dt);
 
-      // Chin sweet spot (Portrait) -> extra blissful squint + soft chirp
+      // Chin sweet spot (Portrait) -> gentle chin lift + extra blissful squint + soft chirp
+      let nearChin = false;
       if (this.hand.press > 0.25 && cfg.chin) {
         const dc = Math.hypot((cu - cfg.chin.u) / cfg.chin.rx, (cv - cfg.chin.v) / cfg.chin.ry);
         if (dc < 1.25) {
+          nearChin = true;
           this.comfort = clamp(this.comfort + 0.22 * dt, 0, 1);
           if (isStroking && this.comfort > 0.45) this.audio.chirp();
         }
       }
+      this.chinLift = damp(this.chinLift, nearChin ? 1 : 0, nearChin ? 5.5 : 3.2, dt);
+
+      // Relaxed happy ear droop when enjoying head/chin pets
+      const wantEarRelax = (nearHead || nearChin) ? clamp(0.45 + 0.55 * this.comfort, 0, 1) : this.comfort * 0.45;
+      this.earRelax = damp(this.earRelax, wantEarRelax, 3.8, dt);
 
       // Belly sweet spot (Side-lying) -> gentle playful paw twitch
       if (this.hand.press > 0.25 && cfg.belly && isStroking) {
@@ -1106,18 +1265,65 @@
         this.pawTwitch = damp(this.pawTwitch, 0, 6, dt);
       }
 
-      // Natural slow-blink & happy squint (Portrait mode)
+      // Lifelike feline eye expression: anticipation squint, stroke-linked heavy lids & slow-blink ("cat kiss")
+      const isPettingHead = this.hand.press > 0.22 && (nearHead || nearChin);
+      if (this.wasPetting && !isPettingHead && this.comfort > 0.35 && this.blinkTime < 0) {
+        // Trigger an affectionate slow-blink right after petting stops
+        this.blinkTime = 0;
+        this.blinkDur = 1.25;
+      }
+      this.wasPetting = isPettingHead;
+
       this.blinkTimer -= dt;
-      if (this.blinkTimer <= 0) {
-        this.blinkPhase = 1.0;
-        this.blinkTimer = 3.2 + Math.random() * 4.0;
+      if (this.blinkTimer <= 0 && this.blinkTime < 0) {
+        this.blinkTime = 0;
+        // Slower, sleepier blink when relaxed
+        this.blinkDur = this.comfort > 0.3 ? 1.18 : 0.72;
+        this.blinkTimer = 3.8 + Math.random() * 4.4;
       }
-      if (this.blinkPhase > 0) {
-        this.blinkPhase = Math.max(0, this.blinkPhase - dt * 3.8);
+      let blinkCurve = 0;
+      if (this.blinkTime >= 0) {
+        this.blinkTime += dt;
+        const p = this.blinkTime / this.blinkDur;
+        if (p >= 1) {
+          this.blinkTime = -1;
+        } else if (p < 0.32) {
+          // Gentle close
+          blinkCurve = smoothstep(0, 0.32, p);
+        } else if (p < 0.52) {
+          // Cozy brief closed hold
+          blinkCurve = 1.0;
+        } else {
+          // Slow lazy feline reopen
+          blinkCurve = 1.0 - smoothstep(0.52, 1.0, p);
+        }
       }
-      const blinkCurve = this.blinkPhase > 0 ? Math.sin(this.blinkPhase * Math.PI) : 0;
-      const targetSquint = Math.max(blinkCurve, smoothstep(0.18, 0.85, this.comfort) * (nearHead ? 0.96 : 0.72));
-      this.squint = damp(this.squint, targetSquint, 6.5, dt);
+
+      if (this.squintOverride !== null) {
+        this.squint = this.squintOverride;
+        this.squintL = this.squintOverride;
+        this.squintR = this.squintOverride;
+      } else {
+        // Anticipation squint when hand approaches face; rhythmic deep squint during active strokes;
+        // dreamy half-lidded gaze between strokes
+        const approachSquint = hoverNearFace && !this.hand.press ? 0.26 : 0;
+        const strokeWave = isStroking ? (0.86 + 0.14 * Math.sin(this.time * 2.4)) : 0;
+        const restingBliss = smoothstep(0.14, 0.85, this.comfort) * (nearChin ? 0.88 : (nearHead ? 0.74 : 0.54));
+        const activeSquint = isPettingHead
+          ? Math.max(restingBliss, isStroking ? strokeWave : 0.58 + 0.26 * this.comfort)
+          : Math.max(approachSquint, restingBliss);
+        const targetSquint = clamp(Math.max(blinkCurve, activeSquint), 0, 1);
+
+        // Faster close when hand presses down, lazier dreamy reopen when lifting hand
+        const rate = targetSquint > this.squint ? 5.6 : 2.8;
+        this.squint = damp(this.squint, targetSquint, rate, dt);
+
+        // Subtle organic left/right eye asymmetry (natural living cat feel)
+        const handBias = hoverNearFace || isPettingHead ? clamp((cu - 0.31) * 0.22, -0.06, 0.06) : 0;
+        const microWave = Math.sin(this.time * 1.15) * 0.018 * (1 - Math.abs(this.squint - 0.5) * 1.6);
+        this.squintL = clamp(this.squint - handBias + microWave, 0, 1);
+        this.squintR = clamp(this.squint + handBias - microWave, 0, 1);
+      }
 
       // Update articulated tail
       if (cfg.hasTail) {
@@ -1155,98 +1361,132 @@
       }
     }
 
-    computeDeformedMesh() {
+    deformPoint(u, v, breathWave, breathAmp) {
       const cfg = POSES[this.poseKey];
+      const r = this.bodyRect;
+      const cu = this.hand.contactU;
+      const cv = this.hand.contactV;
+      const press = this.hand.press;
+
+      let x = r.x + u * r.w;
+      let y = r.y + v * r.h;
+
+      // 1. Body chonkiness / torso fullness (preserves head & ears naturally)
+      const dtU = (u - cfg.torso.u) / cfg.torso.rx;
+      const dtV = (v - cfg.torso.v) / cfg.torso.ry;
+      const torsoW = Math.exp(-(dtU * dtU * 0.9 + dtV * dtV * 0.9));
+      const chonkDelta = (this.catChonk - 1.0) * torsoW;
+      if (this.poseKey === 'portrait') {
+        x += (u - cfg.torso.u) * r.w * chonkDelta * 0.55;
+      } else {
+        y += (v - cfg.torso.v) * r.h * chonkDelta * 0.65;
+        x += (u - cfg.torso.u) * r.w * chonkDelta * 0.16;
+      }
+
+      // 2. Breathing expansion along torso
+      const bFactor = torsoW * breathWave * breathAmp;
+      y += (v - cfg.torso.v) * bFactor * 1.15 - torsoW * Math.max(0, breathWave) * breathAmp * 0.25;
+      if (cfg.breathAxis === 'xy') {
+        x += (u - cfg.torso.u) * bFactor * 0.45;
+      }
+
+      // 3. Tactile petting press + local skin drag
+      if (press > 0.01 && !this.tail.strokeActive) {
+        const du = (u - cu) * (r.w / 165);
+        const dv = (v - cv) * (r.h / 165);
+        const d2 = du * du + dv * dv;
+        if (d2 < 6.5) {
+          const env = Math.exp(-d2 * 0.85) * press;
+          y += env * 12.0 + dv * env * 4.5;
+          x += du * env * 4.0;
+          x += this.hand.dragX * env * 0.82;
+          y += this.hand.dragY * env * 0.82;
+        }
+      }
+
+      // 4. Head lean, chin lift, relaxed ear droop & ear twitch
+      if (cfg.head) {
+        const dhU = (u - cfg.head.u) / (cfg.head.rx * 1.4);
+        const dhV = (v - cfg.head.v) / (cfg.head.ry * 1.4);
+        const headW = Math.exp(-(dhU * dhU + dhV * dhV));
+        x += this.headLeanX * headW;
+        y += (this.headLeanY - this.chinLift * 10.5) * headW;
+      }
+
+      if (cfg.ears) {
+        for (const ear of cfg.ears) {
+          const deU = (u - ear.u) / (ear.rx * 1.25);
+          const deV = (v - ear.v) / (ear.ry * 1.25);
+          const earW = Math.exp(-(deU * deU + deV * deV));
+          if (this.earTwitch > 0.01) {
+            const flick = Math.sin(this.time * 42) * 5.2 * this.earTwitch * earW;
+            x += flick * 0.7;
+            y += Math.abs(flick) * 0.85;
+          }
+          if (this.poseKey === 'portrait' && this.earRelax > 0.01 && ear.side) {
+            // Soft contented airplane-ear relaxation outward & slightly down
+            x += ear.side * this.earRelax * 10.5 * earW;
+            y += this.earRelax * 8.0 * earW;
+          }
+        }
+      }
+
+      // 5. Portrait facial musculature around the eyes (brow weight & happy cheek lift)
+      if (this.poseKey === 'portrait' && cfg.eyes && this.squint > 0.01) {
+        for (let k = 0; k < cfg.eyes.length; k++) {
+          const eye = cfg.eyes[k];
+          const sq = k === 0 ? this.squintL : this.squintR;
+          if (sq < 0.01) continue;
+          const eu = (u - eye.center.u) / (eye.rx * 1.85);
+          const ev = (v - eye.center.v) / (eye.ry * 2.15);
+          const d2 = eu * eu + ev * ev;
+          if (d2 < 4.5) {
+            const w = Math.exp(-d2 * 0.85) * sq;
+            // Upper brow subtly relaxes downward; lower cheek rises subtly upward (happy puffy squint!)
+            if (ev < 0) {
+              y += w * 7.5 * Math.min(1, -ev * 1.3);
+            } else {
+              y -= w * 5.5 * Math.min(1, ev * 1.3);
+            }
+            // Outer eye corner gently softens outward/upward
+            x += eye.side * w * 2.4;
+          }
+        }
+      }
+
+      // 6. Playful paw twitch when belly is tickled (Pose 2)
+      if (cfg.paws && Math.abs(this.pawTwitch) > 0.01) {
+        for (const paw of cfg.paws) {
+          const dpU = (u - paw.u) / paw.rx;
+          const dpV = (v - paw.v) / paw.ry;
+          const pawW = Math.exp(-(dpU * dpU + dpV * dpV));
+          y -= this.pawTwitch * 7.5 * pawW;
+          x += this.pawTwitch * 4.0 * pawW;
+        }
+      }
+
+      return { x, y };
+    }
+
+    computeDeformedMesh() {
       const { body } = this.getPoseAssets();
       const r = this.bodyRect;
       const cols = this.cols;
       const rows = this.rows;
 
-      // Gentle breathing rhythm (slower and deeper when purring happily)
       const breathFreq = 1.9 - 0.35 * this.comfort;
-      const breathWave = Math.sin(this.time * breathFreq);
-      const breathAmp = (0.014 + 0.008 * this.comfort) * r.h;
-
-      const cu = this.hand.contactU;
-      const cv = this.hand.contactV;
-      const press = this.hand.press;
+      this.breathWave = Math.sin(this.time * breathFreq);
+      this.breathAmp = (0.014 + 0.008 * this.comfort) * r.h;
 
       for (let j = 0; j <= rows; j++) {
         const v = j / rows;
         for (let i = 0; i <= cols; i++) {
           const u = i / cols;
-          let x = r.x + u * r.w;
-          let y = r.y + v * r.h;
-
-          // 1. Body chonkiness / torso fullness (preserves head & ears naturally)
-          const dtU = (u - cfg.torso.u) / cfg.torso.rx;
-          const dtV = (v - cfg.torso.v) / cfg.torso.ry;
-          const torsoW = Math.exp(-(dtU * dtU * 0.9 + dtV * dtV * 0.9));
-          const chonkDelta = (this.catChonk - 1.0) * torsoW;
-          if (this.poseKey === 'portrait') {
-            x += (u - cfg.torso.u) * r.w * chonkDelta * 0.55;
-          } else {
-            y += (v - cfg.torso.v) * r.h * chonkDelta * 0.65;
-            x += (u - cfg.torso.u) * r.w * chonkDelta * 0.16;
-          }
-
-          // 2. Breathing expansion along torso
-          const bFactor = torsoW * breathWave * breathAmp;
-          y += (v - cfg.torso.v) * bFactor * 1.15 - torsoW * Math.max(0, breathWave) * breathAmp * 0.25;
-          if (cfg.breathAxis === 'xy') {
-            x += (u - cfg.torso.u) * bFactor * 0.45;
-          }
-
-          // 3. Tactile petting press + local skin drag (BareSkin-inspired)
-          if (press > 0.01 && !this.tail.strokeActive) {
-            const du = (u - cu) * (r.w / 165);
-            const dv = (v - cv) * (r.h / 165);
-            const d2 = du * du + dv * dv;
-            if (d2 < 6.5) {
-              const env = Math.exp(-d2 * 0.85) * press;
-              // Soft downward cushion indentation + slight lateral squish
-              y += env * 13.5 + dv * env * 5.0;
-              x += du * env * 4.5;
-              // Skin/coat slides smoothly in stroke direction
-              x += this.hand.dragX * env * 0.85;
-              y += this.hand.dragY * env * 0.85;
-            }
-          }
-
-          // 4. Head lean & ear twitch when petting near head/ears
-          if (cfg.head) {
-            const dhU = (u - cfg.head.u) / (cfg.head.rx * 1.4);
-            const dhV = (v - cfg.head.v) / (cfg.head.ry * 1.4);
-            const headW = Math.exp(-(dhU * dhU + dhV * dhV));
-            x += this.headLeanX * headW;
-            y += this.headLeanY * headW;
-          }
-          if (cfg.ears && this.earTwitch > 0.01) {
-            for (const ear of cfg.ears) {
-              const deU = (u - ear.u) / ear.rx;
-              const deV = (v - ear.v) / ear.ry;
-              const earW = Math.exp(-(deU * deU + deV * deV));
-              const flick = Math.sin(this.time * 42) * 5.5 * this.earTwitch * earW;
-              x += flick * 0.7;
-              y += Math.abs(flick) * 0.9;
-            }
-          }
-
-          // 5. Playful paw twitch when belly is tickled (Pose 2)
-          if (cfg.paws && Math.abs(this.pawTwitch) > 0.01) {
-            for (const paw of cfg.paws) {
-              const dpU = (u - paw.u) / paw.rx;
-              const dpV = (v - paw.v) / paw.ry;
-              const pawW = Math.exp(-(dpU * dpU + dpV * dpV));
-              y -= this.pawTwitch * 7.5 * pawW;
-              x += this.pawTwitch * 4.0 * pawW;
-            }
-          }
-
+          const pt = this.deformPoint(u, v, this.breathWave, this.breathAmp);
           const idx = j * (cols + 1) + i;
           const vert = this.meshVerts[idx];
-          vert.x = x;
-          vert.y = y;
+          vert.x = pt.x;
+          vert.y = pt.y;
           vert.u = u * body.width;
           vert.v = v * body.height;
         }
@@ -1254,53 +1494,173 @@
     }
 
     drawPortraitEyelids(ctx) {
-      if (this.poseKey !== 'portrait' || this.squint < 0.03) return;
+      if (this.poseKey !== 'portrait' || !this.eyeLids) return;
       const cfg = POSES.portrait;
-      const r = this.bodyRect;
+      const bw = this.breathWave || 0;
+      const ba = this.breathAmp || 0;
 
-      // Sample head lean offset for eyes
-      for (const eye of cfg.eyes) {
-        const ex = r.x + eye.u * r.w + this.headLeanX * 0.85;
-        const ey = r.y + eye.v * r.h + this.headLeanY * 0.85;
-        const rx = eye.rx * r.w;
-        const ry = eye.ry * r.h;
-        const close = clamp(this.squint, 0, 1);
+      for (let k = 0; k < cfg.eyes.length; k++) {
+        const eye = cfg.eyes[k];
+        const close = clamp(k === 0 ? this.squintL : this.squintR, 0, 1);
+        if (close < 0.015) continue;
 
+        const lidTex = this.eyeLids[k];
+
+        // Transform the exact anatomical eye socket corners through the SAME mesh warp
+        const pOuter = this.deformPoint(eye.outer.u, eye.outer.v, bw, ba);
+        const pInner = this.deformPoint(eye.inner.u, eye.inner.v, bw, ba);
+        const pTop = this.deformPoint(eye.top.u, eye.top.v, bw, ba);
+        const pBot = this.deformPoint(eye.bot.u, eye.bot.v, bw, ba);
+
+        const pL = eye.side === -1 ? pOuter : pInner;
+        const pR = eye.side === -1 ? pInner : pOuter;
+        const cx = (pL.x + pR.x) * 0.5;
+        const cy = (pL.y + pR.y) * 0.5;
+        const angle = Math.atan2(pR.y - pL.y, pR.x - pL.x);
+        const halfW = Math.hypot(pR.x - pL.x, pR.y - pL.y) * 0.5;
+
+        const cosA = Math.cos(-angle), sinA = Math.sin(-angle);
+        const toLocal = (p) => {
+          const dx = p.x - cx, dy = p.y - cy;
+          return { x: dx * cosA - dy * sinA, y: dx * sinA + dy * cosA };
+        };
+        const lTop = toLocal(pTop);
+        const lBot = toLocal(pBot);
+        // Tight anatomical eye opening matching the actual dark eye rim (never protrudes onto the forehead!)
+        const topY = Math.min(-halfW * 0.36, lTop.y);
+        const botY = Math.max(halfW * 0.34, lBot.y);
+        const eyeH = botY - topY;
+
+        const ctrlTopOpen = topY * 1.96;
+        const ctrlBotOpen = botY * 1.96;
+        const ctrlMeet = eyeH * 0.24; // gentle soft happy feline almond curve
+
+        const cUpper = lerp(ctrlTopOpen, ctrlMeet, smoothstep(0, 1, close));
+        const cLower = lerp(ctrlBotOpen, ctrlMeet, smoothstep(0.08, 1, close));
+        const upperMidY = cUpper * 0.5;
+        const lowerMidY = cLower * 0.5;
+
+        // Render eyelids onto the per-eye scratch canvas and feather the outer almond alpha edge so there is ZERO cutout seam!
+        const sc = lidTex.scratch;
+        const sg = sc.getContext('2d');
+        const sw = sc.width, sh = sc.height;
+        const scx = sw * 0.5, scy = sh * 0.5;
+        sg.clearRect(0, 0, sw, sh);
+
+        sg.save();
+        sg.translate(scx, scy);
+
+        // 1. Soft ambient shadow cast by descending upper lid onto glossy eyeball underneath
+        if (close < 0.96) {
+          sg.save();
+          const shDepth = eyeH * (0.28 + 0.16 * close);
+          const shGrad = sg.createLinearGradient(0, upperMidY - 3, 0, upperMidY + shDepth);
+          shGrad.addColorStop(0, `rgba(14, 10, 7, ${0.52 * Math.min(1, close * 1.6)})`);
+          shGrad.addColorStop(0.55, `rgba(16, 12, 8, ${0.18 * Math.min(1, close * 1.4)})`);
+          shGrad.addColorStop(1, 'rgba(16, 12, 8, 0)');
+          sg.fillStyle = shGrad;
+          sg.beginPath();
+          sg.moveTo(-halfW * 1.15, 0);
+          sg.quadraticCurveTo(0, cUpper, halfW * 1.15, 0);
+          sg.lineTo(halfW * 1.15, upperMidY + shDepth + eyeH * 0.3);
+          sg.lineTo(-halfW * 1.15, upperMidY + shDepth + eyeH * 0.3);
+          sg.closePath();
+          sg.fill();
+          sg.restore();
+        }
+
+        const drawW = halfW * 3.15;
+        const drawH = eyeH * 1.55;
+
+        // 2. Real-Fur Upper Eyelid (crisp unstretched brow fur!)
+        sg.save();
+        sg.beginPath();
+        sg.moveTo(-halfW * 1.30, topY - eyeH * 1.1);
+        sg.lineTo(halfW * 1.30, topY - eyeH * 1.1);
+        sg.lineTo(halfW * 1.30, 0.6);
+        sg.lineTo(halfW * 1.04, 0.6);
+        sg.quadraticCurveTo(0, cUpper + 1.2, -halfW * 1.04, 0.6);
+        sg.lineTo(-halfW * 1.30, 0.6);
+        sg.closePath();
+        sg.clip();
+
+        const upTexY = upperMidY + 2 - drawH;
+        sg.drawImage(lidTex.upCanvas, -drawW * 0.5, upTexY, drawW, drawH);
+
+        // Subtle curved eyelid depth shading
+        const foldGrad = sg.createLinearGradient(0, topY - eyeH * 0.1, 0, upperMidY + 3);
+        foldGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+        foldGrad.addColorStop(0.50, `rgba(255, 234, 204, ${0.06 * close})`);
+        foldGrad.addColorStop(0.84, `rgba(42, 26, 14, ${0.18 * close})`);
+        foldGrad.addColorStop(1, `rgba(20, 13, 8, ${0.38 * close})`);
+        sg.fillStyle = foldGrad;
+        sg.fillRect(-halfW * 1.35, topY - eyeH, halfW * 2.7, eyeH * 2.5);
+        sg.restore();
+
+        // 3. Real-Fur Lower Eyelid (crisp unstretched creamy under-eye fur!)
+        if (close > 0.08) {
+          sg.save();
+          sg.beginPath();
+          sg.moveTo(-halfW * 1.30, -0.6);
+          sg.lineTo(-halfW * 1.04, -0.6);
+          sg.quadraticCurveTo(0, cLower - 1.2, halfW * 1.04, -0.6);
+          sg.lineTo(halfW * 1.30, -0.6);
+          sg.lineTo(halfW * 1.30, botY + eyeH * 1.1);
+          sg.lineTo(-halfW * 1.30, botY + eyeH * 1.1);
+          sg.closePath();
+          sg.clip();
+
+          const loTexY = lowerMidY - 2;
+          sg.drawImage(lidTex.loCanvas, -drawW * 0.5, loTexY, drawW, drawH);
+          sg.restore();
+        }
+
+        // 4. Organic feline eyelid crease (tapers cleanly to transparent at both corners)
+        const seamGrad = sg.createLinearGradient(-halfW * 0.96, 0, halfW * 0.96, 0);
+        seamGrad.addColorStop(0, 'rgba(26, 17, 10, 0)');
+        seamGrad.addColorStop(0.14, `rgba(26, 17, 10, ${0.38 + 0.30 * close})`);
+        seamGrad.addColorStop(0.5, `rgba(22, 14, 8, ${0.48 + 0.36 * close})`);
+        seamGrad.addColorStop(0.86, `rgba(26, 17, 10, ${0.38 + 0.30 * close})`);
+        seamGrad.addColorStop(1, 'rgba(26, 17, 10, 0)');
+
+        sg.save();
+        sg.lineCap = 'round';
+        sg.beginPath();
+        sg.moveTo(-halfW * 0.95, 0.4);
+        sg.quadraticCurveTo(0, cUpper + 1.0, halfW * 0.95, 0.4);
+        sg.strokeStyle = seamGrad;
+        sg.lineWidth = Math.max(2.8, eyeH * 0.09);
+        sg.globalAlpha = 0.40;
+        sg.filter = 'blur(1.4px)';
+        sg.stroke();
+
+        sg.filter = 'none';
+        sg.globalAlpha = 1.0;
+        sg.beginPath();
+        sg.moveTo(-halfW * 0.92, 0.15);
+        sg.quadraticCurveTo(0, cUpper + 0.3, halfW * 0.92, 0.15);
+        sg.strokeStyle = seamGrad;
+        sg.lineWidth = Math.max(1.3, eyeH * 0.042);
+        sg.stroke();
+        sg.restore();
+
+        // 5. Soft feathered almond mask (destination-in with blur) — melts eyelid fur invisibly into brow & cheek!
+        sg.globalCompositeOperation = 'destination-in';
+        sg.filter = 'blur(4.2px)';
+        sg.fillStyle = '#000';
+        sg.beginPath();
+        sg.moveTo(-halfW * 1.05, 0);
+        sg.quadraticCurveTo(0, ctrlTopOpen * 1.02, halfW * 1.05, 0);
+        sg.quadraticCurveTo(0, ctrlBotOpen * 1.02, -halfW * 1.05, 0);
+        sg.closePath();
+        sg.fill();
+        sg.restore();
+
+        // Composite the softly feathered eyelid onto the cat's face
         ctx.save();
-        ctx.translate(ex, ey);
-        ctx.rotate(eye.tilt);
-
-        // Clip to eye opening ellipse
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx * 1.06, ry * 1.15, 0, 0, Math.PI * 2);
-        ctx.clip();
-
-        // Warm golden-brown fur-toned upper eyelid descending smoothly
-        const lidBottom = lerp(-ry * 1.15, ry * 0.86, close);
-        const grad = ctx.createLinearGradient(0, -ry * 1.2, 0, lidBottom + 6);
-        grad.addColorStop(0, '#9c7148');
-        grad.addColorStop(0.55, '#865f3b');
-        grad.addColorStop(0.9, '#6a4a2d');
-        grad.addColorStop(1, '#362315');
-
-        ctx.fillStyle = grad;
-        ctx.beginPath();
-        ctx.moveTo(-rx * 1.25, -ry * 1.5);
-        ctx.lineTo(rx * 1.25, -ry * 1.5);
-        ctx.lineTo(rx * 1.25, lidBottom - ry * 0.18);
-        ctx.quadraticCurveTo(0, lidBottom + ry * 0.36 * close, -rx * 1.25, lidBottom - ry * 0.14);
-        ctx.closePath();
-        ctx.fill();
-
-        // Delicate happy squint lash line
-        ctx.strokeStyle = `rgba(34, 22, 13, ${0.45 + 0.45 * close})`;
-        ctx.lineWidth = Math.max(2.2, ry * 0.14);
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(-rx * 0.92, lidBottom - ry * 0.12);
-        ctx.quadraticCurveTo(0, lidBottom + ry * 0.34 * close, rx * 0.92, lidBottom - ry * 0.16);
-        ctx.stroke();
-
+        ctx.translate(cx, cy);
+        ctx.rotate(angle);
+        ctx.drawImage(sc, -scx, -scy);
         ctx.restore();
       }
     }
@@ -1400,17 +1760,8 @@
       ctx.scale(this.view.scaleX, this.view.scaleY);
 
       // 1. Cozy Room Background
-      if (this.poseKey === 'portrait') {
-        // Warm soft-focus bokeh background for close-up portrait mode
-        ctx.save();
-        ctx.filter = 'blur(12px) brightness(0.96)';
-        ctx.drawImage(this.assets.room, -30, -30, STAGE_W + 60, STAGE_H + 60);
-        ctx.restore();
-        const vig = ctx.createRadialGradient(STAGE_W * 0.5, STAGE_H * 0.48, STAGE_W * 0.16, STAGE_W * 0.5, STAGE_H * 0.5, STAGE_W * 0.62);
-        vig.addColorStop(0, 'rgba(255, 245, 230, 0.16)');
-        vig.addColorStop(1, 'rgba(46, 32, 20, 0.34)');
-        ctx.fillStyle = vig;
-        ctx.fillRect(0, 0, STAGE_W, STAGE_H);
+      if (this.poseKey === 'portrait' && this.portraitBgCanvas) {
+        ctx.drawImage(this.portraitBgCanvas, 0, 0, STAGE_W, STAGE_H);
       } else {
         ctx.drawImage(this.assets.room, 0, 0, STAGE_W, STAGE_H);
       }

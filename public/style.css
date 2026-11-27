@@ -100,12 +100,11 @@ button:focus-visible,
 }
 
 #stage:not([data-ready="true"]) #scene {
-  opacity: 0;
+  visibility: hidden;
 }
 
 #stage[data-ready="true"] #scene {
-  opacity: 1;
-  transition: opacity 0.35s ease;
+  visibility: visible;
 }
 
 #stage[data-over="true"] {
