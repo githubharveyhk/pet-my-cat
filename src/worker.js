@@ -1,5 +1,5 @@
-const VERSION = "v2";
-const REPO_RAW = "https://raw.githubusercontent.com/githubharveyhk/pet-my-cat/main/public/";
+const VERSION = "v5";
+const REPO_RAW = "https://raw.githubusercontent.com/githubharveyhk/pet-my-cat/fa95428abac0db54d8eacfe7e2e73d6933c9c691/public/";
 const FILES = {
   "/": { file: "index.html", type: "text/html; charset=utf-8", cache: "public, max-age=300" },
   "/index.html": { file: "index.html", type: "text/html; charset=utf-8", cache: "public, max-age=300" },
