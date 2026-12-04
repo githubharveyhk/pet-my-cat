@@ -5,6 +5,7 @@
   const STAGE_H = 935;
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const lerp = (a, b, t) => a + (b - a) * t;
+  const angleDelta = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
   const smoothstep = (a, b, x) => {
     const t = clamp((x - a) / (b - a), 0, 1);
     return t * t * (3 - 2 * t);
@@ -22,12 +23,14 @@
       cy: 0.52,
       baseHeight: 0.49,
       hasTail: true,
-      // Tail socket tucked cleanly inside rump fur for seamless blend
-      tailSocket: { u: 0.222, v: 0.168 },
+      // Bury the entire root cross-section, not just its centre, in the rump fur
+      tailSocket: { u: 0.228, v: 0.188 },
       tailRestAngle: Math.PI + 0.03,
       tailCurve: -0.17, // curls softly downward at tip
       tailLengthRatio: 0.36, // relative to body width
-      tailWidthRatio: 0.115,
+      tailWidthScale: 1.0, // preserve the photographed tail's aspect ratio
+      tailRootTaper: 0.96,
+      tailRootFeather: 0.055, // only the short, buried end is feathered
       // Anatomical regions in normalized body coordinates
       head: { u: 0.89, v: 0.28, rx: 0.13, ry: 0.25 },
       ears: [
@@ -50,11 +53,13 @@
       cy: 0.49,
       baseHeight: 0.78,
       hasTail: true,
-      tailSocket: { u: 0.148, v: 0.562 },
+      tailSocket: { u: 0.160, v: 0.562 },
       tailRestAngle: Math.PI * 0.58,
       tailCurve: -0.13,
       tailLengthRatio: 0.46,
-      tailWidthRatio: 0.125,
+      tailWidthScale: 1.0,
+      tailRootTaper: 1.0,
+      tailRootFeather: 0.045,
       head: { u: 0.72, v: 0.16, rx: 0.16, ry: 0.16 },
       ears: [
         { u: 0.71, v: 0.06, rx: 0.07, ry: 0.09 }
@@ -294,15 +299,38 @@
       this.rootY = 0;
       this.restAngle = Math.PI;
       this.curve = -0.16;
+      this.rootTaper = 1;
+      this.rootWidthScale = 1;
     }
 
-    configure(rootX, rootY, length, width, restAngle, curve) {
+    configure(rootX, rootY, length, width, restAngle, curve, rootTaper = 1) {
       this.rootX = rootX;
       this.rootY = rootY;
       this.baseLen = length;
       this.baseWidth = width;
       this.restAngle = restAngle;
       this.curve = curve;
+      this.rootTaper = rootTaper;
+      this.rootWidthScale = 1;
+    }
+
+    setAttachment(rootX, rootY, angle, widthScale) {
+      // Carry existing bends/velocities with the rump instead of resetting the tail
+      const turn = angleDelta(this.restAngle, angle);
+      this.rootX = rootX;
+      this.rootY = rootY;
+      this.restAngle += turn;
+      this.strokeTargetAngle += turn;
+      this.rootWidthScale = clamp(widthScale, 0.86, 1.18);
+      for (const n of this.nodes) {
+        n.angle += turn;
+        n.restAngle += turn;
+      }
+    }
+
+    halfWidthAt(t) {
+      const rootWeight = 1 - smoothstep(0, 0.28, t);
+      return this.baseWidth * 0.5 * lerp(1, this.rootTaper * this.rootWidthScale, rootWeight);
     }
 
     reset() {
@@ -310,6 +338,7 @@
       this.strokeProgress = 0;
       this.stretchAmount = 0;
       this.releaseInertia = 0;
+      this.strokeTargetAngle = this.restAngle;
       for (let i = 0; i < this.count; i++) {
         const t = i / (this.count - 1);
         const a = this.restAngle + this.curve * Math.pow(t, 1.5) * 4.2;
@@ -323,15 +352,20 @@
     hitTest(px, py) {
       let bestDist = Infinity;
       let bestT = 0;
-      for (let i = 0; i < this.count; i++) {
-        const n = this.nodes[i];
-        const d = Math.hypot(px - n.x, py - n.y);
+      for (let i = 0; i < this.count - 1; i++) {
+        const a = this.nodes[i];
+        const b = this.nodes[i + 1];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const lengthSq = dx * dx + dy * dy;
+        const f = lengthSq > 0 ? clamp(((px - a.x) * dx + (py - a.y) * dy) / lengthSq, 0, 1) : 0;
+        const d = Math.hypot(px - (a.x + f * dx), py - (a.y + f * dy));
         if (d < bestDist) {
           bestDist = d;
-          bestT = i / (this.count - 1);
+          bestT = (i + f) / (this.count - 1);
         }
       }
-      return { dist: bestDist, t: bestT, hit: bestDist < this.baseWidth * 1.15 };
+      // A small touch allowance, without the old >2x-visible-width hit radius
+      return { dist: bestDist, t: bestT, hit: bestDist < this.halfWidthAt(bestT) + 12 };
     }
 
     pointAt(t) {
@@ -342,25 +376,21 @@
       return {
         x: lerp(this.nodes[i0].x, this.nodes[i1].x, f),
         y: lerp(this.nodes[i0].y, this.nodes[i1].y, f),
-        angle: lerp(this.nodes[i0].angle, this.nodes[i1].angle, f)
+        angle: this.nodes[i0].angle + angleDelta(this.nodes[i0].angle, this.nodes[i1].angle) * f
       };
     }
 
     update(dt, comfort, pointer, down) {
       this.swishTime += dt * (1.15 - 0.35 * comfort);
-      const segLen = (this.baseLen * (1 + 0.14 * this.stretchAmount)) / (this.count - 1);
 
       if (this.strokeActive && down && pointer) {
         const dx = pointer.x - this.rootX;
         const dy = pointer.y - this.rootY;
         const dist = Math.hypot(dx, dy);
-        let rawAngle = Math.atan2(dy, dx);
+        const rawAngle = Math.atan2(dy, dx);
         // Limit angle deviation around restAngle so the tail never bends unnaturally into the body
-        let diff = rawAngle - this.restAngle;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        diff = clamp(diff, -0.95, 0.95);
-        this.strokeTargetAngle = damp(this.strokeTargetAngle, this.restAngle + diff, 11, dt);
+        const diff = clamp(angleDelta(this.restAngle, rawAngle), -0.95, 0.95);
+        this.strokeTargetAngle += angleDelta(this.strokeTargetAngle, this.restAngle + diff) * (1 - Math.exp(-11 * dt));
         this.strokeProgress = clamp(dist / (this.baseLen * 1.05), 0.05, 1.0);
         this.stretchAmount = damp(this.stretchAmount, clamp(this.strokeProgress * 1.05, 0, 1), 8, dt);
       } else {
@@ -372,31 +402,41 @@
       const swishAmp = (0.14 + 0.06 * Math.sin(this.swishTime * 0.43)) * (1 - 0.5 * this.stretchAmount);
       for (let i = 0; i < this.count; i++) {
         const t = i / (this.count - 1);
+        const n = this.nodes[i];
+        if (i === 0) {
+          // The buried root is rigidly attached; flexibility grows toward the tip
+          n.angle = this.restAngle;
+          n.vel = 0;
+          continue;
+        }
         const wave = Math.sin(this.swishTime * 1.65 - t * 2.5) * swishAmp * Math.pow(t, 1.15)
           + Math.sin(this.swishTime * 0.72 - t * 1.4) * 0.06 * t;
         const naturalCurl = this.curve * Math.pow(t, 1.65) * 4.4 * (1 - 0.82 * this.stretchAmount);
-        let targetAngle = this.restAngle + naturalCurl + wave;
+        const rootFlex = smoothstep(0.04, 0.30, t);
+        let targetAngle = this.restAngle + (naturalCurl + wave) * rootFlex;
 
         if (this.stretchAmount > 0.01) {
-          const blend = smoothstep(0.02, 0.35, t) * this.stretchAmount;
+          const blend = smoothstep(0.08, 0.40, t) * this.stretchAmount;
           // Blend toward the pulled stroke angle
-          let delta = this.strokeTargetAngle - targetAngle;
-          while (delta > Math.PI) delta -= Math.PI * 2;
-          while (delta < -Math.PI) delta += Math.PI * 2;
-          targetAngle += delta * blend;
+          targetAngle += angleDelta(targetAngle, this.strokeTargetAngle) * blend;
         }
 
-        const n = this.nodes[i];
-        const stiffness = 24 - 10 * t;
-        const damping = 7.2;
-        let diff = targetAngle - n.angle;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
+        const stiffness = 40 - 24 * t;
+        const damping = 8.2;
+        const diff = angleDelta(n.angle, targetAngle);
         n.vel += diff * stiffness * dt;
         n.vel *= Math.exp(-damping * dt);
         n.angle += n.vel * dt;
+        // Do not allow a dragged tail to crease sharply at the skin junction
+        const maxRootBend = lerp(0.05, 1.35, smoothstep(0.08, 0.34, t));
+        const bend = angleDelta(this.restAngle, n.angle);
+        if (Math.abs(bend) > maxRootBend) {
+          n.angle = this.restAngle + clamp(bend, -maxRootBend, maxRootBend);
+          n.vel = 0;
+        }
       }
 
+      const segLen = (this.baseLen * (1 + 0.14 * this.stretchAmount)) / (this.count - 1);
       this.rebuildPositions(segLen);
     }
 
@@ -406,7 +446,7 @@
       this.nodes[0].y = this.rootY;
       for (let i = 1; i < this.count; i++) {
         const prev = this.nodes[i - 1];
-        const a = (prev.angle + this.nodes[i].angle) * 0.5;
+        const a = prev.angle + angleDelta(prev.angle, this.nodes[i].angle) * 0.5;
         this.nodes[i].x = prev.x + Math.cos(a) * len;
         this.nodes[i].y = prev.y + Math.sin(a) * len;
       }
@@ -435,7 +475,6 @@
       if (!tailImg) return;
       const tw = tailImg.width;
       const th = tailImg.height;
-      const halfW = this.baseWidth * 0.56;
 
       // Render curved tail as textured triangle pairs along the articulated spline
       for (let i = 0; i < this.count - 1; i++) {
@@ -450,9 +489,9 @@
         const nx0 = -Math.sin(a0), ny0 = Math.cos(a0);
         const nx1 = -Math.sin(a1), ny1 = Math.cos(a1);
 
-        // Slight width taper at root overlap
-        const w0 = halfW * (1 + 0.08 * (1 - t0));
-        const w1 = halfW * (1 + 0.08 * (1 - t1));
+        // Photograph-proportioned width, with a narrow, body-coupled root transition
+        const w0 = this.halfWidthAt(t0);
+        const w1 = this.halfWidthAt(t1);
 
         const p00 = { x: n0.x - nx0 * w0, y: n0.y - ny0 * w0, u: t0 * tw, v: 0 };
         const p01 = { x: n0.x + nx0 * w0, y: n0.y + ny0 * w0, u: t0 * tw, v: th };
@@ -649,6 +688,8 @@
           Object.entries(sources).map(async ([k, src]) => [k, await this.loadImage(src)])
         );
         for (const [k, img] of entries) this.assets[k] = img;
+        this.assets.stretchTail = this.buildTailTexture(this.assets.stretchTail, POSES.stretch);
+        this.assets.sideTail = this.buildTailTexture(this.assets.sideTail, POSES.side);
         this.eyeLids = this.buildEyelidTextures(this.assets.portraitBody);
         this.portraitBgCanvas = this.buildPortraitBackground(this.assets.room);
 
@@ -678,6 +719,24 @@
       vig.addColorStop(0, 'rgba(255, 245, 230, 0.16)');
       vig.addColorStop(1, 'rgba(46, 32, 20, 0.34)');
       g.fillStyle = vig;
+      g.fillRect(0, 0, c.width, c.height);
+      return c;
+    }
+
+    buildTailTexture(tailImg, cfg) {
+      // Keep every photographed pixel/stripe; soften only the hidden cut end once
+      const c = document.createElement('canvas');
+      c.width = tailImg.width;
+      c.height = tailImg.height;
+      const g = c.getContext('2d');
+      g.drawImage(tailImg, 0, 0);
+      const featherPx = Math.max(1, c.width * cfg.tailRootFeather);
+      const mask = g.createLinearGradient(0, 0, featherPx, 0);
+      mask.addColorStop(0, 'rgba(0, 0, 0, 0)');
+      mask.addColorStop(0.45, 'rgba(0, 0, 0, 0.55)');
+      mask.addColorStop(1, 'rgba(0, 0, 0, 1)');
+      g.globalCompositeOperation = 'destination-in';
+      g.fillStyle = mask;
       g.fillRect(0, 0, c.width, c.height);
       return c;
     }
@@ -779,7 +838,7 @@
 
     applyPoseLayout(resetTail = false) {
       const cfg = POSES[this.poseKey];
-      const { body } = this.getPoseAssets();
+      const { body, tail } = this.getPoseAssets();
       if (!body) return;
 
       const aspect = body.width / body.height;
@@ -792,13 +851,16 @@
       if (cfg.hasTail && cfg.tailSocket) {
         const rx = x + cfg.tailSocket.u * w;
         const ry = y + cfg.tailSocket.v * h;
+        const length = w * cfg.tailLengthRatio;
+        const width = length * (tail.height / tail.width) * cfg.tailWidthScale;
         this.tail.configure(
           rx,
           ry,
-          w * cfg.tailLengthRatio,
-          w * cfg.tailWidthRatio,
+          length,
+          width,
           cfg.tailRestAngle,
-          cfg.tailCurve
+          cfg.tailCurve,
+          cfg.tailRootTaper
         );
         if (resetTail) this.tail.reset();
       }
@@ -849,8 +911,10 @@
     }
 
     syncProportions() {
-      const si = clamp(parseInt(this.sizeInput.value, 10) || 5, 0, 10);
-      const wi = clamp(parseInt(this.widthInput.value, 10) || 5, 0, 10);
+      const size = parseInt(this.sizeInput.value, 10);
+      const width = parseInt(this.widthInput.value, 10);
+      const si = clamp(Number.isNaN(size) ? 5 : size, 0, 10);
+      const wi = clamp(Number.isNaN(width) ? 5 : width, 0, 10);
       this.catScale = this.sizeStops[si];
       this.catChonk = this.widthStops[wi];
       this.applyPoseLayout(false);
@@ -991,8 +1055,12 @@
 
         // Check if user grabbed/touched the tail
         const cfg = POSES[this.poseKey];
-        if (cfg.hasTail && this.tail.hitTest(this.pointer.x, this.pointer.y).hit) {
-          this.tail.strokeActive = true;
+        if (cfg.hasTail) {
+          const hit = this.tail.hitTest(this.pointer.x, this.pointer.y);
+          // The buried attachment belongs to rump petting, not tail dragging
+          if (hit.hit && (hit.t > 0.12 || !this.isInsideBody(this.pointer.x, this.pointer.y))) {
+            this.tail.strokeActive = true;
+          }
         }
 
         // Unlock audio context if sound enabled
@@ -1325,8 +1393,12 @@
         this.squintR = clamp(this.squint + handBias - microWave, 0, 1);
       }
 
-      // Update articulated tail
+      // Compute the body first so its mesh and tail socket use the SAME frame/state
+      this.computeDeformedMesh();
+
+      // Update articulated tail only after attaching it to the deformed rump
       if (cfg.hasTail) {
+        this.updateTailAttachment(cfg);
         this.tail.update(dt, this.comfort, this.pointer, activeDown);
       }
 
@@ -1359,6 +1431,49 @@
       } else {
         this.purrBadge.classList.remove('active');
       }
+    }
+
+    getDeformedMeshPoint(u, v) {
+      // Match the actual rendered triangle (00->11 diagonal), not an approximate warp
+      const gu = clamp(u, 0, 1) * this.cols;
+      const gv = clamp(v, 0, 1) * this.rows;
+      const i = Math.min(this.cols - 1, Math.floor(gu));
+      const j = Math.min(this.rows - 1, Math.floor(gv));
+      const fu = gu - i;
+      const fv = gv - j;
+      const idx = j * (this.cols + 1) + i;
+      const p00 = this.meshVerts[idx];
+      const p10 = this.meshVerts[idx + 1];
+      const p01 = this.meshVerts[idx + this.cols + 1];
+      const p11 = this.meshVerts[idx + this.cols + 2];
+      const p1 = fv <= fu ? p10 : p01;
+      const w00 = fv <= fu ? 1 - fu : 1 - fv;
+      const w1 = fv <= fu ? fu - fv : fv - fu;
+      const w11 = fv <= fu ? fv : fu;
+      return {
+        x: p00.x * w00 + p1.x * w1 + p11.x * w11,
+        y: p00.y * w00 + p1.y * w1 + p11.y * w11
+      };
+    }
+
+    updateTailAttachment(cfg) {
+      const socket = cfg.tailSocket;
+      const r = this.bodyRect;
+      const root = this.getDeformedMeshPoint(socket.u, socket.v);
+      const cos = Math.cos(cfg.tailRestAngle);
+      const sin = Math.sin(cfg.tailRestAngle);
+      const probe = Math.max(8, r.h * 0.065);
+      const guide = this.getDeformedMeshPoint(
+        socket.u + cos * probe / r.w,
+        socket.v + sin * probe / r.h
+      );
+      // Local tangent and normal inherit breathing, fullness and tactile skin drag
+      const angle = Math.atan2(guide.y - root.y, guide.x - root.x);
+      const halfProbe = this.tail.baseWidth * 0.25;
+      const edgeA = this.getDeformedMeshPoint(socket.u - sin * halfProbe / r.w, socket.v + cos * halfProbe / r.h);
+      const edgeB = this.getDeformedMeshPoint(socket.u + sin * halfProbe / r.w, socket.v - cos * halfProbe / r.h);
+      const widthScale = Math.hypot(edgeA.x - edgeB.x, edgeA.y - edgeB.y) / (2 * halfProbe);
+      this.tail.setAttachment(root.x, root.y, angle, widthScale);
     }
 
     deformPoint(u, v, breathWave, breathAmp) {
@@ -1797,7 +1912,7 @@
       }
 
       // 4. Deformable Real Cat Body Mesh
-      this.computeDeformedMesh();
+      // Already computed in update(), before the attached tail's physics step
       const cols = this.cols;
       const rows = this.rows;
       for (let j = 0; j < rows; j++) {
